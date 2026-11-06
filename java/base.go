@@ -1313,7 +1313,7 @@ func (j *Module) compile(ctx android.ModuleContext) *JavaInfo {
 		ctx.PropertyErrorf("openjdk9.srcs", "JDK version defaults to higher than 9")
 	}
 
-	srcFiles := android.PathsForModuleSrcExcludes(ctx, j.properties.Srcs.GetOrDefault(ctx, nil),
+	srcFiles := android.PathsForModuleSrcExcludesForMeowSource(ctx, j.properties.Srcs.GetOrDefault(ctx, nil),
 		j.properties.Exclude_srcs.GetOrDefault(ctx, nil))
 	j.sourceExtensions = []string{}
 	for _, ext := range []string{".kt", ".proto", ".aidl", ".java", ".logtags"} {
@@ -1326,7 +1326,7 @@ func (j *Module) compile(ctx android.ModuleContext) *JavaInfo {
 		j.protoSrcs = srcFiles.FilterByExt(".proto")
 	}
 
-	kotlinCommonSrcFiles := android.PathsForModuleSrcExcludes(ctx, j.properties.Common_srcs, j.properties.Exclude_common_srcs)
+	kotlinCommonSrcFiles := android.PathsForModuleSrcExcludesForMeowSource(ctx, j.properties.Common_srcs, j.properties.Exclude_common_srcs)
 	if len(kotlinCommonSrcFiles.FilterOutByExt(".kt")) > 0 {
 		ctx.PropertyErrorf("common_srcs", "common_srcs must be .kt files")
 	}
@@ -2676,7 +2676,7 @@ func (j *Module) CompilerDeps() []string {
 }
 
 func (j *Module) hasCode(ctx android.ModuleContext) bool {
-	srcFiles := android.PathsForModuleSrcExcludes(ctx, j.properties.Srcs.GetOrDefault(ctx, nil),
+	srcFiles := android.PathsForModuleSrcExcludesForMeowSource(ctx, j.properties.Srcs.GetOrDefault(ctx, nil),
 		j.properties.Exclude_srcs.GetOrDefault(ctx, nil))
 	return len(srcFiles) > 0 || len(ctx.GetDirectDepsProxyWithTag(staticLibTag)) > 0
 }

@@ -65,7 +65,7 @@ const moveDeltaStateFile = `mv $newStateFile $priorStateFile && rm $sourceDeltaF
 
 var kotlinc = pctx.AndroidRemoteStaticRule("kotlinc", android.RemoteRuleSupports{},
 	blueprint.RuleParams{
-		Pool:    android.UniKotlinPool,
+		Pool:    android.MeowKotlinPool,
 		Command: inputDeltaCmd + ` && ` + nonIncKotlinCmd + ` && ` + moveDeltaStateFile,
 		CommandDeps: []string{
 			"${config.FindInputDeltaCmd}",
@@ -104,7 +104,7 @@ var kotlinJarSnapshot = pctx.AndroidRemoteStaticRule("kotlin-jar-snapshot", andr
 
 var kotlinIncremental = pctx.AndroidRemoteStaticRule("kotlin-incremental", android.RemoteRuleSupports{},
 	blueprint.RuleParams{
-		Pool: android.UniKotlinPool,
+		Pool: android.MeowKotlinPool,
 		Command: // Incremental
 
 		inputDeltaCmd + ` && ` +
@@ -474,7 +474,7 @@ var kspIncrementalClean = pctx.AndroidStaticRule("ksp-partialcompileclean",
 
 var kspProcessingRule = pctx.AndroidRemoteStaticRule("ksp", android.RemoteRuleSupports{},
 	blueprint.RuleParams{
-		Pool: android.UniKotlinPool,
+		Pool: android.MeowKotlinPool,
 		Command: `mkdir -p "$kspDir/out/java" "$kspDir/out/caches" "$kspDir/out/classes" "$kspDir/out/kotlin" "$kspDir/out/resources" && ` +
 			` . ${config.UsePartialCompileFile} && ` +
 			inputDeltaCmd + ` && ` +
@@ -533,7 +533,7 @@ var kspProcessingRule = pctx.AndroidRemoteStaticRule("ksp", android.RemoteRuleSu
 
 var kaptStubs = pctx.AndroidRemoteStaticRule("kaptStubs", android.RemoteRuleSupports{},
 	blueprint.RuleParams{
-		Pool: android.UniKotlinPool,
+		Pool: android.MeowKotlinPool,
 		Command: `rm -rf "$srcJarDir" "$kotlinBuildFile" "$kaptDir" && ` +
 			`mkdir -p "$srcJarDir" "$kaptDir/sources" "$kaptDir/classes" && ` +
 			// Only include java files in our src jar, so don't use kotlinZipSyncCmd

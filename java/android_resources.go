@@ -38,7 +38,29 @@ var androidResourceIgnoreFilenames = []string{
 // androidResourceGlob returns the list of files in the given directory, using the standard
 // exclusion patterns for Android resources.
 func androidResourceGlob(ctx android.EarlyModuleContext, dir android.Path) android.Paths {
-	return ctx.GlobFiles(filepath.Join(dir.String(), "**/*"), androidResourceIgnoreFilenames)
+	return androidResourceGlobPattern(ctx, filepath.Join(dir.String(), "**/*"))
+}
+
+func androidResourceGlobPattern(ctx android.EarlyModuleContext, pattern string) android.Paths {
+	if android.MeowSourceGlobsEnabled(ctx.Config()) {
+		if globber, ok := ctx.(interface {
+			GlobWithDepsForMeowAapt(string, []string) ([]string, error)
+		}); ok {
+			files, err := globber.GlobWithDepsForMeowAapt(pattern, androidResourceIgnoreFilenames)
+			if err != nil {
+				ctx.ModuleErrorf("failed to glob resource path %q: %s", pattern, err.Error())
+				return nil
+			}
+			paths := make(android.Paths, 0, len(files))
+			for _, file := range files {
+				if !strings.HasSuffix(file, "/") {
+					paths = append(paths, android.PathForSource(ctx, file))
+				}
+			}
+			return paths
+		}
+	}
+	return ctx.GlobFiles(pattern, androidResourceIgnoreFilenames)
 }
 
 type overlayType int
@@ -82,16 +104,11 @@ func overlayResourceGlob(ctx android.ModuleContext, a *aapt, dir android.Path) (
 				result.dir = overlay
 				result.overlayType = t
 
-				files, err := ctx.GlobWithDeps(filepath.Join(overlay, "**/*"), androidResourceIgnoreFilenames)
-				if err != nil {
-					ctx.ModuleErrorf("failed to glob resource dir %q: %s", overlay, err.Error())
+				// Product overlays live outside the module whose resources are being
+				// processed. Collect source-root paths before filtering by module below.
+				paths := android.GlobFilesOutsideModuleDir(ctx, filepath.Join(overlay, "**/*"), androidResourceIgnoreFilenames)
+				if len(paths) == 0 {
 					continue
-				}
-				var paths android.Paths
-				for _, f := range files {
-					if !strings.HasSuffix(f, "/") {
-						paths = append(paths, android.PathForSource(ctx, f))
-					}
 				}
 				result.paths = android.PathsToDirectorySortedPaths(paths)
 				overlayData = append(overlayData, result)

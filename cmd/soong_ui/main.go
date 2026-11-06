@@ -89,15 +89,15 @@ var commands = []command{
 		stdio:        customStdio,
 		run:          dumpVars,
 	}, {
-		flag:        "--uni-prepare-mode",
-		description: "prepare a reusable uni build graph without running Ninja",
-		config:      uniPrepareConfig,
+		flag:        "--meow-prepare-mode",
+		description: "prepare a reusable meow build graph without running Ninja",
+		config:      meowPrepareConfig,
 		stdio:       stdio,
-		run:         runUniPrepare,
+		run:         runMeowPrepare,
 	}, {
-		flag:        "--uni-ninja-mode",
-		description: "run Ninja against a graph prepared by uni",
-		config:      uniNinjaConfig,
+		flag:        "--meow-ninja-mode",
+		description: "run Ninja against a graph prepared by meow",
+		config:      meowNinjaConfig,
 		stdio:       stdio,
 		run:         runMake,
 	}, {
@@ -109,25 +109,25 @@ var commands = []command{
 	},
 }
 
-func uniPrepareConfig(ctx build.Context, args ...string) build.Config {
+func meowPrepareConfig(ctx build.Context, args ...string) build.Config {
 	config := build.NewConfig(ctx, args...)
-	config.SetUniPrepareMode()
+	config.SetMeowPrepareMode()
 	return config
 }
 
-func uniNinjaConfig(ctx build.Context, args ...string) build.Config {
+func meowNinjaConfig(ctx build.Context, args ...string) build.Config {
 	config := build.NewConfig(ctx, args...)
-	config.SetUniNinjaMode()
-	if err := build.LoadUniState(config); err != nil {
-		ctx.Fatalf("Failed to load uni state: %v", err)
+	config.SetMeowNinjaMode()
+	if err := build.LoadMeowState(config); err != nil {
+		ctx.Fatalf("Failed to load meow state: %v", err)
 	}
 	return config
 }
 
-func runUniPrepare(ctx build.Context, config build.Config, args []string) {
+func runMeowPrepare(ctx build.Context, config build.Config, args []string) {
 	build.Build(ctx, config)
-	if err := build.WriteUniState(config, args); err != nil {
-		ctx.Fatalf("Failed to write uni state: %v", err)
+	if err := build.WriteMeowState(config, args); err != nil {
+		ctx.Fatalf("Failed to write meow state: %v", err)
 	}
 }
 

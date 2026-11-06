@@ -199,15 +199,15 @@ var (
 	remotePool = blueprint.NewBuiltinPool("remote_pool")
 
 	// Used for processes that need significant RAM to ensure there are not too many running in parallel.
-	highmemPool   = blueprint.NewBuiltinPool("highmem_pool")
-	uniR8Pool     = blueprint.NewBuiltinPool("uni_r8_pool")
-	uniRustPool   = blueprint.NewBuiltinPool("uni_rust_pool")
-	uniJavaPool   = blueprint.NewBuiltinPool("uni_java_pool")
-	uniKotlinPool = blueprint.NewBuiltinPool("uni_kotlin_pool")
-	UniR8Pool     = uniR8Pool
-	UniRustPool   = uniRustPool
-	UniJavaPool   = uniJavaPool
-	UniKotlinPool = uniKotlinPool
+	highmemPool    = blueprint.NewBuiltinPool("highmem_pool")
+	meowR8Pool     = blueprint.NewBuiltinPool("meow_r8_pool")
+	meowRustPool   = blueprint.NewBuiltinPool("meow_rust_pool")
+	meowJavaPool   = blueprint.NewBuiltinPool("meow_java_pool")
+	meowKotlinPool = blueprint.NewBuiltinPool("meow_kotlin_pool")
+	MeowR8Pool     = meowR8Pool
+	MeowRustPool   = meowRustPool
+	MeowJavaPool   = meowJavaPool
+	MeowKotlinPool = meowKotlinPool
 )
 
 var (

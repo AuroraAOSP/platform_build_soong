@@ -1,16 +1,7 @@
-// Copyright (C) 2026 The uwuAOSP Project
-//
-// Licensed under the Apache License, Version 2.0 (the "License");
-// you may not use this file except in compliance with the License.
-// You may obtain a copy of the License at
-//
-//      http://www.apache.org/licenses/LICENSE-2.0
-//
-// Unless required by applicable law or agreed to in writing, software
-// distributed under the License is distributed on an "AS IS" BASIS,
-// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-// See the License for the specific language governing permissions and
-// limitations under the License.
+/*
+ * SPDX-FileCopyrightText: The uwuAOSP Project
+ * SPDX-License-Identifier: Apache-2.0
+ */
 
 package build
 
@@ -25,45 +16,47 @@ import (
 	"strings"
 )
 
-const uniStateVersion = 7
+const meowStateVersion = 7
 
-type uniGraphFile struct {
+type meowGraphFile struct {
 	Path        string `json:"path"`
 	Size        int64  `json:"size"`
 	ModTimeNano int64  `json:"mod_time_nano"`
 }
 
-type uniState struct {
-	Version           int            `json:"version"`
-	SourceRoot        string         `json:"source_root"`
-	OutDir            string         `json:"out_dir"`
-	ProductOut        string         `json:"product_out"`
-	TargetProduct     string         `json:"target_product"`
-	TargetDevice      string         `json:"target_device"`
-	TargetRelease     string         `json:"target_release"`
-	BuildVariant      string         `json:"build_variant"`
-	BuildDateTime     string         `json:"build_date_time"`
-	BuildDateTimeFile string         `json:"build_date_time_file"`
-	KatiSuffix        string         `json:"kati_suffix"`
-	SkipKatiNinja     bool           `json:"skip_kati_ninja"`
-	CombinedNinja     string         `json:"combined_ninja"`
-	SoongNinja        string         `json:"soong_ninja"`
-	SoongVariables    string         `json:"soong_variables"`
-	KatiEnvironment   string         `json:"kati_environment"`
-	KatiBuildNinja    string         `json:"kati_build_ninja"`
-	KatiPackageNinja  string         `json:"kati_package_ninja"`
-	OriginalArgs      []string       `json:"original_args"`
-	NinjaArgs         []string       `json:"ninja_args"`
-	ProductPackages   []string       `json:"product_packages"`
-	AllModules        []string       `json:"all_modules"`
-	R8Modules         []string       `json:"r8_modules"`
-	R8ModulesReady    bool           `json:"r8_modules_ready"`
-	Dist              bool           `json:"dist"`
-	GraphFingerprint  string         `json:"graph_fingerprint"`
-	GraphFiles        []uniGraphFile `json:"graph_files"`
+// Source sets belong to the executor's manifest, not to this scheduler state.
+// Saving/loading state must not read or reconstruct Ninja edges.
+type meowState struct {
+	Version           int             `json:"version"`
+	SourceRoot        string          `json:"source_root"`
+	OutDir            string          `json:"out_dir"`
+	ProductOut        string          `json:"product_out"`
+	TargetProduct     string          `json:"target_product"`
+	TargetDevice      string          `json:"target_device"`
+	TargetRelease     string          `json:"target_release"`
+	BuildVariant      string          `json:"build_variant"`
+	BuildDateTime     string          `json:"build_date_time"`
+	BuildDateTimeFile string          `json:"build_date_time_file"`
+	KatiSuffix        string          `json:"kati_suffix"`
+	SkipKatiNinja     bool            `json:"skip_kati_ninja"`
+	CombinedNinja     string          `json:"combined_ninja"`
+	SoongNinja        string          `json:"soong_ninja"`
+	SoongVariables    string          `json:"soong_variables"`
+	KatiEnvironment   string          `json:"kati_environment"`
+	KatiBuildNinja    string          `json:"kati_build_ninja"`
+	KatiPackageNinja  string          `json:"kati_package_ninja"`
+	OriginalArgs      []string        `json:"original_args"`
+	NinjaArgs         []string        `json:"ninja_args"`
+	ProductPackages   []string        `json:"product_packages"`
+	AllModules        []string        `json:"all_modules"`
+	R8Modules         []string        `json:"r8_modules"`
+	R8ModulesReady    bool            `json:"r8_modules_ready"`
+	Dist              bool            `json:"dist"`
+	GraphFingerprint  string          `json:"graph_fingerprint"`
+	GraphFiles        []meowGraphFile `json:"graph_files"`
 }
 
-type uniProductVariables struct {
+type meowProductVariables struct {
 	PartitionVars struct {
 		ProductPackagesSet map[string]struct {
 			ProductPackages []string
@@ -78,12 +71,12 @@ func absolutePath(path string) (string, error) {
 	return filepath.Abs(path)
 }
 
-func readUniProductPackages(path string) ([]string, error) {
+func readMeowProductPackages(path string) ([]string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	var variables uniProductVariables
+	var variables meowProductVariables
 	if err := json.Unmarshal(data, &variables); err != nil {
 		return nil, err
 	}
@@ -92,7 +85,7 @@ func readUniProductPackages(path string) ([]string, error) {
 	return packages, nil
 }
 
-func readUniLines(path string) ([]string, error) {
+func readMeowLines(path string) ([]string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -102,22 +95,22 @@ func readUniLines(path string) ([]string, error) {
 	return lines, nil
 }
 
-func statUniGraphFiles(paths ...string) ([]uniGraphFile, string, error) {
-	files := make([]uniGraphFile, 0, len(paths))
+func statMeowGraphFiles(paths ...string) ([]meowGraphFile, string, error) {
+	files := make([]meowGraphFile, 0, len(paths))
 	hash := sha256.New()
 	for _, path := range paths {
 		info, err := os.Stat(path)
 		if err != nil {
 			return nil, "", err
 		}
-		file := uniGraphFile{Path: path, Size: info.Size(), ModTimeNano: info.ModTime().UnixNano()}
+		file := meowGraphFile{Path: path, Size: info.Size(), ModTimeNano: info.ModTime().UnixNano()}
 		files = append(files, file)
 		fmt.Fprintf(hash, "%s\x00%d\x00%d\n", file.Path, file.Size, file.ModTimeNano)
 	}
 	return files, hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func collectUniGraphFiles(soongNinja string, paths ...string) ([]uniGraphFile, string, error) {
+func collectMeowGraphFiles(soongNinja string, paths ...string) ([]meowGraphFile, string, error) {
 	pattern := strings.TrimSuffix(soongNinja, filepath.Ext(soongNinja)) + ".*.ninja"
 	shards, err := filepath.Glob(pattern)
 	if err != nil {
@@ -128,10 +121,10 @@ func collectUniGraphFiles(soongNinja string, paths ...string) ([]uniGraphFile, s
 	graphPaths = append(graphPaths, soongNinja)
 	graphPaths = append(graphPaths, shards...)
 	graphPaths = append(graphPaths, paths...)
-	return statUniGraphFiles(graphPaths...)
+	return statMeowGraphFiles(graphPaths...)
 }
 
-func sameUniGraphFilesExcept(current, expected []uniGraphFile, mutablePath string) bool {
+func sameMeowGraphFilesExcept(current, expected []meowGraphFile, mutablePath string) bool {
 	if len(current) != len(expected) {
 		return false
 	}
@@ -150,14 +143,13 @@ func sameUniGraphFilesExcept(current, expected []uniGraphFile, mutablePath strin
 	return true
 }
 
-// WriteUniState records the graph identity needed by the standalone scheduler.
-// It is called after Soong and Kati finish and before any Ninja action runs.
-func WriteUniState(config Config, originalArgs []string) error {
-	statePath, ok := config.Environment().Get("UNI_STATE_FILE")
+// WriteMeowState records graph file identity, without parsing graph contents.
+// The executor expands supported source globs when loading the manifest.
+func WriteMeowState(config Config, originalArgs []string) error {
+	statePath, ok := config.Environment().Get("MEOW_STATE_FILE")
 	if !ok || statePath == "" {
-		return fmt.Errorf("UNI_STATE_FILE is not set")
+		return fmt.Errorf("MEOW_STATE_FILE is not set")
 	}
-
 	sourceRoot := os.Getenv("TOP")
 	if sourceRoot == "" {
 		sourceRoot = "."
@@ -206,20 +198,19 @@ func WriteUniState(config Config, originalArgs []string) error {
 	if err != nil {
 		return err
 	}
-
-	productPackages, err := readUniProductPackages(soongVariables)
+	productPackages, err := readMeowProductPackages(soongVariables)
 	if err != nil {
 		return fmt.Errorf("read product packages: %w", err)
 	}
 	allModulesPath := filepath.Join(productOut, "all_modules.txt")
-	allModules, err := readUniLines(allModulesPath)
+	allModules, err := readMeowLines(allModulesPath)
 	if err != nil {
 		return fmt.Errorf("read all modules: %w", err)
 	}
 	var r8Modules []string
 	r8ModulesReady := false
-	if r8ModulesPath, ok := config.Environment().Get("UNI_R8_MODULES_FILE"); ok && r8ModulesPath != "" {
-		if r8Modules, err = readUniLines(r8ModulesPath); err != nil {
+	if r8ModulesPath, ok := config.Environment().Get("MEOW_R8_MODULES_FILE"); ok && r8ModulesPath != "" {
+		if r8Modules, err = readMeowLines(r8ModulesPath); err != nil {
 			if !os.IsNotExist(err) {
 				return fmt.Errorf("read R8 modules: %w", err)
 			}
@@ -227,16 +218,15 @@ func WriteUniState(config Config, originalArgs []string) error {
 			r8ModulesReady = true
 		}
 	}
-	graphFiles, fingerprint, err := collectUniGraphFiles(
+	graphFiles, fingerprint, err := collectMeowGraphFiles(
 		soongNinja, combinedNinja, soongVariables, katiEnvironment, katiBuildNinja, katiPackageNinja,
 		allModulesPath, buildDateTimeFile)
 	if err != nil {
 		return fmt.Errorf("stat build graph: %w", err)
 	}
 	targetRelease, _ := config.Environment().Get("TARGET_RELEASE")
-
-	state := uniState{
-		Version:           uniStateVersion,
+	state := meowState{
+		Version:           meowStateVersion,
 		SourceRoot:        sourceRoot,
 		OutDir:            outDir,
 		ProductOut:        productOut,
@@ -264,7 +254,6 @@ func WriteUniState(config Config, originalArgs []string) error {
 		GraphFingerprint:  fingerprint,
 		GraphFiles:        graphFiles,
 	}
-
 	statePath, err = absolutePath(statePath)
 	if err != nil {
 		return err
@@ -296,38 +285,38 @@ func WriteUniState(config Config, originalArgs []string) error {
 	return os.Rename(tmpPath, statePath)
 }
 
-// LoadUniState restores the product identity that product config normally
-// supplies. Ninja-only phases intentionally skip that product config work.
-func LoadUniState(config Config) error {
-	statePath, ok := config.Environment().Get("UNI_STATE_FILE")
+// LoadMeowState restores product identity and verifies graph file identity.
+// Older version-7 state may contain GD1 fields; they are intentionally ignored.
+func LoadMeowState(config Config) error {
+	statePath, ok := config.Environment().Get("MEOW_STATE_FILE")
 	if !ok || statePath == "" {
-		return fmt.Errorf("UNI_STATE_FILE is not set")
+		return fmt.Errorf("MEOW_STATE_FILE is not set")
 	}
 	data, err := os.ReadFile(statePath)
 	if err != nil {
 		return err
 	}
-	var state uniState
+	var state meowState
 	if err := json.Unmarshal(data, &state); err != nil {
 		return err
 	}
-	if state.Version != uniStateVersion {
-		return fmt.Errorf("unsupported uni state version %d", state.Version)
+	if state.Version != meowStateVersion {
+		return fmt.Errorf("unsupported meow state version %d", state.Version)
 	}
 	if state.BuildDateTime == "" || state.BuildDateTimeFile == "" {
-		return fmt.Errorf("uni state is missing build date information")
+		return fmt.Errorf("meow state is missing build date information")
 	}
 	if state.TargetProduct != config.TargetProduct() {
-		return fmt.Errorf("uni state product %q does not match %q", state.TargetProduct, config.TargetProduct())
+		return fmt.Errorf("meow state product %q does not match %q", state.TargetProduct, config.TargetProduct())
 	}
 	outDir, err := absolutePath(config.OutDir())
 	if err != nil {
 		return err
 	}
 	if filepath.Clean(state.OutDir) != filepath.Clean(outDir) {
-		return fmt.Errorf("uni output directory changed")
+		return fmt.Errorf("meow output directory changed")
 	}
-	currentFiles, fingerprint, err := collectUniGraphFiles(
+	currentFiles, fingerprint, err := collectMeowGraphFiles(
 		state.SoongNinja, state.CombinedNinja, state.SoongVariables, state.KatiEnvironment,
 		state.KatiBuildNinja, state.KatiPackageNinja,
 		filepath.Join(state.ProductOut, "all_modules.txt"), state.BuildDateTimeFile)
@@ -335,8 +324,8 @@ func LoadUniState(config Config) error {
 		return err
 	}
 	if fingerprint != state.GraphFingerprint &&
-		!sameUniGraphFilesExcept(currentFiles, state.GraphFiles, state.BuildDateTimeFile) {
-		return fmt.Errorf("uni build graph changed")
+		!sameMeowGraphFilesExcept(currentFiles, state.GraphFiles, state.BuildDateTimeFile) {
+		return fmt.Errorf("meow build graph changed")
 	}
 	config.SetTargetDevice(state.TargetDevice)
 	config.SetKatiSuffix(state.KatiSuffix)
@@ -347,8 +336,8 @@ func LoadUniState(config Config) error {
 	if combined, err := absolutePath(config.CombinedNinjaFile()); err != nil {
 		return err
 	} else if filepath.Clean(combined) != filepath.Clean(state.CombinedNinja) {
-		return fmt.Errorf("uni combined Ninja path changed")
+		return fmt.Errorf("meow combined Ninja path changed")
 	}
-	config.SetUniCombinedNinjaFile(filepath.Join(state.OutDir, "uni", state.TargetProduct, "combined.ninja"))
+	config.SetMeowCombinedNinjaFile(filepath.Join(state.OutDir, "meow", state.TargetProduct, "combined.ninja"))
 	return nil
 }

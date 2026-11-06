@@ -31,6 +31,32 @@ type strsTestCase struct {
 	err []error
 }
 
+func TestMeowSourceGlobsRequireRuntimeConsumers(t *testing.T) {
+	handled := meowSourceGlob{pattern: "src/*.java", excludes: []string{"src/b.java", "src/a.java"}}
+	unhandled := meowSourceGlob{pattern: "unsupported/*.java"}
+	resource := meowSourceGlob{pattern: "res/**/*"}
+	ctx := baseModuleContext{
+		meowSourceGlobs: []meowSourceGlob{handled, unhandled},
+		meowAaptGlobs:   []meowSourceGlob{resource},
+		meowHandledSourceGlobs: map[string]bool{
+			meowSourceGlobKey(meowSourceGlob{pattern: "src/*.java", excludes: []string{"src/a.java", "src/b.java"}}): true,
+		},
+	}
+	for _, acknowledgement := range []uint8{0, 1, 2} {
+		ctx.meowHandledAaptGlobs = map[string]uint8{meowSourceGlobKey(resource): acknowledgement}
+		if got, want := ctx.unhandledMeowSourceGlobs(), []meowSourceGlob{unhandled, resource}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("ack=%d: got %v, want %v", acknowledgement, got, want)
+		}
+	}
+	ctx.meowHandledAaptGlobs[meowSourceGlobKey(resource)] = 3
+	if got, want := ctx.unhandledMeowSourceGlobs(), []meowSourceGlob{unhandled}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("complete declarations: got %v, want %v", got, want)
+	}
+	if !reflect.DeepEqual(handled.excludes, []string{"src/b.java", "src/a.java"}) {
+		t.Fatal("glob key reordered the caller's exclusions")
+	}
+}
+
 var commonValidatePathTestCases = []strsTestCase{
 	{
 		in:  []string{""},

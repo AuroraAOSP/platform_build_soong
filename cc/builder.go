@@ -695,6 +695,9 @@ func transformSourceToObj(ctx android.ModuleContext, subdir string, srcFiles, no
 		objFile := android.ObjPathWithExt(ctx, subdir, srcFile, "o")
 
 		objFiles[i] = objFile
+		if recorder, ok := ctx.(interface{ RecordMeowSourceObjectMapping(string, string) }); ok {
+			recorder.RecordMeowSourceObjectMapping(srcFile.String(), objFile.String())
+		}
 
 		// Register compilation build statements. The actual rule used depends on the source file type.
 		switch srcFile.Ext() {

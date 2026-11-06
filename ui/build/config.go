@@ -188,12 +188,12 @@ type configImpl struct {
 	// Control which JDK is used for builds
 	useJdk25 bool
 
-	// uni prepares the build graph once, then reuses it for a sequence of Ninja
-	// invocations. These modes are only set by soong_ui's private uni commands.
-	uniPrepareMode       bool
-	uniNinjaMode         bool
-	uniNinjaPhase        string
-	uniCombinedNinjaFile string
+	// meow prepares the build graph once, then reuses it for a sequence of Ninja
+	// invocations. These modes are only set by soong_ui's private meow commands.
+	meowPrepareMode       bool
+	meowNinjaMode         bool
+	meowNinjaPhase        string
+	meowCombinedNinjaFile string
 
 	// The directory where Siso config can be found.
 	sisoConfigDir string
@@ -365,7 +365,7 @@ func newConfig(ctx Context, isDumpVar bool, args ...string) Config {
 		}
 	}
 
-	// Keep the action-cache setting available to Uni prepare mode. The
+	// Keep the action-cache setting available to Meow prepare mode. The
 	// traditional Soong+Make path does not pass the cache flag to soong_build.
 	ret.incrementalBuildActions = true
 	if _, ok := ret.environ.Get("SOONG_INCREMENTAL_ANALYSIS"); ok {
@@ -1521,10 +1521,10 @@ func (c *configImpl) SetSkipNinja(v bool) {
 	c.skipNinja = v
 }
 
-func (c *configImpl) SetUniPrepareMode() {
-	c.uniPrepareMode = true
+func (c *configImpl) SetMeowPrepareMode() {
+	c.meowPrepareMode = true
 	c.skipNinja = true
-	// Uni normally starts from a fresh, authoritative analysis. Allow an explicit
+	// Meow normally starts from a fresh, authoritative analysis. Allow an explicit
 	// SOONG_INCREMENTAL_ANALYSIS setting to opt into Soong's action cache for
 	// experiments and workloads that benefit from it.
 	if !c.incrementalBuildActionsSetInEnv {
@@ -1533,41 +1533,45 @@ func (c *configImpl) SetUniPrepareMode() {
 	}
 }
 
-func (c *configImpl) UniPrepareMode() bool {
-	return c.uniPrepareMode
+func (c *configImpl) MeowPrepareMode() bool {
+	return c.meowPrepareMode
 }
 
-func (c *configImpl) UseUniNinjaShards() bool {
-	return c.uniPrepareMode
+func (c *configImpl) UseMeowNinjaShards() bool {
+	return c.meowPrepareMode
 }
 
 func (c *configImpl) UseIncrementalBuildActions() bool {
-	return c.uniPrepareMode && c.incrementalBuildActions
+	return c.meowPrepareMode && c.incrementalBuildActions
 }
 
-func (c *configImpl) SetUniNinjaMode() {
-	c.uniNinjaMode = true
+func (c *configImpl) SetMeowNinjaMode() {
+	c.meowNinjaMode = true
 	c.skipConfig = true
 	c.skipSoong = true
 	c.skipKati = true
 	c.skipKatiNinja = false
 	c.skipMetricsUpload = true
-	c.uniNinjaPhase, _ = c.environ.Get("UNI_NINJA_PHASE")
-	if c.uniNinjaPhase == "" {
-		c.uniNinjaPhase = "only"
+	c.meowNinjaPhase, _ = c.environ.Get("MEOW_NINJA_PHASE")
+	if c.meowNinjaPhase == "" {
+		c.meowNinjaPhase = "only"
 	}
 }
 
-func (c *configImpl) UniNinjaMode() bool {
-	return c.uniNinjaMode
+func (c *configImpl) MeowNinjaMode() bool {
+	return c.meowNinjaMode
 }
 
-func (c *configImpl) UniNinjaPhase() string {
-	return c.uniNinjaPhase
+func (c *configImpl) MeowDynamicGlobs() bool {
+	return c.Environment().IsEnvTrue("MEOW_DYNAMIC_GLOBS")
 }
 
-func (c *configImpl) SetUniCombinedNinjaFile(path string) {
-	c.uniCombinedNinjaFile = path
+func (c *configImpl) MeowNinjaPhase() string {
+	return c.meowNinjaPhase
+}
+
+func (c *configImpl) SetMeowCombinedNinjaFile(path string) {
+	c.meowCombinedNinjaFile = path
 }
 
 func (c *configImpl) SkipConfig() bool {
@@ -1678,8 +1682,8 @@ func (c *configImpl) HighmemParallel() int {
 	return parallel
 }
 
-func (c *configImpl) UniR8Parallel() int {
-	if parallel, ok := c.environ.GetInt("NINJA_UNI_R8_NUM_JOBS"); ok {
+func (c *configImpl) MeowR8Parallel() int {
+	if parallel, ok := c.environ.GetInt("NINJA_MEOW_R8_NUM_JOBS"); ok {
 		return max(1, parallel)
 	}
 	if c.UseRemoteBuild() && c.RemoteParallel() > 0 {
@@ -1688,22 +1692,22 @@ func (c *configImpl) UniR8Parallel() int {
 	return c.Parallel()
 }
 
-func (c *configImpl) UniRustParallel() int {
-	if parallel, ok := c.environ.GetInt("NINJA_UNI_RUST_NUM_JOBS"); ok {
+func (c *configImpl) MeowRustParallel() int {
+	if parallel, ok := c.environ.GetInt("NINJA_MEOW_RUST_NUM_JOBS"); ok {
 		return max(1, parallel)
 	}
 	return c.Parallel()
 }
 
-func (c *configImpl) UniJavaParallel() int {
-	if parallel, ok := c.environ.GetInt("NINJA_UNI_JAVA_NUM_JOBS"); ok {
+func (c *configImpl) MeowJavaParallel() int {
+	if parallel, ok := c.environ.GetInt("NINJA_MEOW_JAVA_NUM_JOBS"); ok {
 		return max(1, parallel)
 	}
 	return c.Parallel()
 }
 
-func (c *configImpl) UniKotlinParallel() int {
-	if parallel, ok := c.environ.GetInt("NINJA_UNI_KOTLIN_NUM_JOBS"); ok {
+func (c *configImpl) MeowKotlinParallel() int {
+	if parallel, ok := c.environ.GetInt("NINJA_MEOW_KOTLIN_NUM_JOBS"); ok {
 		return max(1, parallel)
 	}
 	return c.Parallel()
@@ -2066,8 +2070,8 @@ func (c *configImpl) SoongNoDistNinjaFile() string {
 }
 
 func (c *configImpl) CombinedNinjaFile() string {
-	if c.uniCombinedNinjaFile != "" {
-		return c.uniCombinedNinjaFile
+	if c.meowCombinedNinjaFile != "" {
+		return c.meowCombinedNinjaFile
 	}
 	if c.katiSuffix == "" {
 		return filepath.Join(c.OutDir(), "combined.ninja")
@@ -2142,10 +2146,10 @@ func (c *configImpl) KatiBin() string {
 }
 
 func (c *configImpl) NinjaBin() string {
-	if c.UniNinjaMode() {
-		if path, ok := c.Environment().Get("UNI_NINJA_BIN"); ok && path != "" {
-			return path
-		}
+	// Meow also uses the ordinary make-mode entry point. Its executor override
+	// must apply to bootstrap and main Ninja invocations, not just graph reuse.
+	if path, ok := c.Environment().Get("MEOW_NINJA_BIN"); ok && path != "" {
+		return path
 	}
 	binName := "ninja"
 	if c.UseABFS() {

@@ -23,7 +23,7 @@
   "all_modules": [],
   "r8_modules": [],
   "r8_modules_ready": true,
-  "task_metadata": "/src/out/soong/uni_tasks.json",
+  "task_metadata": "/src/out/soong/meow_tasks.json",
   "dist": false,
   "graph_fingerprint": "fixture",
   "graph_files": [],

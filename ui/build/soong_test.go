@@ -33,13 +33,13 @@ func TestSoongNinjaGenerationMode(t *testing.T) {
 	if got := soongNinjaGenerationMode(traditional); got != traditionalSoongNinjaMode {
 		t.Fatalf("traditional mode = %q, want %q", got, traditionalSoongNinjaMode)
 	}
-	uni := Config{&configImpl{uniPrepareMode: true}}
-	if got := soongNinjaGenerationMode(uni); got != uniSoongNinjaMode {
-		t.Fatalf("uni mode = %q, want %q", got, uniSoongNinjaMode)
+	meow := Config{&configImpl{meowPrepareMode: true}}
+	if got := soongNinjaGenerationMode(meow); got != meowSoongNinjaMode {
+		t.Fatalf("meow mode = %q, want %q", got, meowSoongNinjaMode)
 	}
 }
 
-func TestPrimaryBuilderKeepsUniFlagsOutOfTraditionalBuilds(t *testing.T) {
+func TestPrimaryBuilderKeepsMeowFlagsOutOfTraditionalBuilds(t *testing.T) {
 	for _, test := range []struct {
 		name                 string
 		config               Config
@@ -54,16 +54,16 @@ func TestPrimaryBuilderKeepsUniFlagsOutOfTraditionalBuilds(t *testing.T) {
 			}},
 		},
 		{
-			name: "uni prepare defaults to fresh analysis and shard output",
+			name: "meow prepare defaults to fresh analysis and shard output",
 			config: Config{&configImpl{
-				uniPrepareMode: true,
+				meowPrepareMode: true,
 			}},
 			wantShardedGraphFlag: true,
 		},
 		{
-			name: "uni prepare can explicitly opt in to incremental cache",
+			name: "meow prepare can explicitly opt in to incremental cache",
 			config: Config{&configImpl{
-				uniPrepareMode:                  true,
+				meowPrepareMode:                 true,
 				incrementalBuildActions:         true,
 				incrementalBuildActionsSetInEnv: true,
 			}},
@@ -76,7 +76,7 @@ func TestPrimaryBuilderKeepsUniFlagsOutOfTraditionalBuilds(t *testing.T) {
 			gotIncremental, gotSharded := false, false
 			for _, arg := range args {
 				gotIncremental = gotIncremental || arg == "--incremental-build-actions"
-				gotSharded = gotSharded || arg == "--uni-ninja-shards"
+				gotSharded = gotSharded || arg == "--meow-ninja-shards"
 			}
 			if gotIncremental != test.wantIncrementalFlag || gotSharded != test.wantShardedGraphFlag {
 				t.Fatalf("Soong args contain incremental=%t sharded=%t, want incremental=%t sharded=%t: %q",
@@ -116,10 +116,10 @@ func TestRemoveSoongNinjaOutputs(t *testing.T) {
 func TestPrepareSoongNinjaGenerationModeInvalidatesOnlyOnModeChange(t *testing.T) {
 	dir := t.TempDir()
 	ninjaFile := filepath.Join(dir, "build.test.ninja")
-	if err := os.WriteFile(ninjaFile, []byte("uni graph"), 0600); err != nil {
+	if err := os.WriteFile(ninjaFile, []byte("meow graph"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := recordSoongNinjaGenerationModeFor(ninjaFile, uniSoongNinjaMode); err != nil {
+	if err := recordSoongNinjaGenerationModeFor(ninjaFile, meowSoongNinjaMode); err != nil {
 		t.Fatal(err)
 	}
 
@@ -144,7 +144,7 @@ func TestPrepareSoongNinjaGenerationModeInvalidatesOnlyOnModeChange(t *testing.T
 	}
 }
 
-func TestUniStatusForwarderStreamsNinjaActions(t *testing.T) {
+func TestMeowStatusForwarderStreamsNinjaActions(t *testing.T) {
 	listener, err := net.Listen("unix", filepath.Join(t.TempDir(), "status.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -152,10 +152,10 @@ func TestUniStatusForwarderStreamsNinjaActions(t *testing.T) {
 	defer listener.Close()
 
 	base := &recordingToolStatus{}
-	statusValue := newUniStatusForwarder(base, listener.Addr().String())
-	forwarder, ok := statusValue.(*uniStatusForwarder)
+	statusValue := newMeowStatusForwarder(base, listener.Addr().String())
+	forwarder, ok := statusValue.(*meowStatusForwarder)
 	if !ok {
-		t.Fatal("status forwarder did not connect to the Uni socket")
+		t.Fatal("status forwarder did not connect to the Meow socket")
 	}
 	connection, err := listener.Accept()
 	if err != nil {
@@ -172,9 +172,9 @@ func TestUniStatusForwarderStreamsNinjaActions(t *testing.T) {
 	forwarder.Close()
 
 	decoder := json.NewDecoder(connection)
-	events := make([]uniStatusEvent, 0, 5)
+	events := make([]meowStatusEvent, 0, 5)
 	for range 5 {
-		var event uniStatusEvent
+		var event meowStatusEvent
 		if err := decoder.Decode(&event); err != nil {
 			t.Fatalf("decode status event %d: %v", len(events), err)
 		}
@@ -192,7 +192,7 @@ func TestUniStatusForwarderStreamsNinjaActions(t *testing.T) {
 	}
 }
 
-func TestUniStatusForwarderStreamsKatiActions(t *testing.T) {
+func TestMeowStatusForwarderStreamsKatiActions(t *testing.T) {
 	listener, err := net.Listen("unix", filepath.Join(t.TempDir(), "status.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -200,10 +200,10 @@ func TestUniStatusForwarderStreamsKatiActions(t *testing.T) {
 	defer listener.Close()
 
 	base := &recordingToolStatus{}
-	statusValue := newUniStatusForwarder(base, listener.Addr().String())
-	forwarder, ok := statusValue.(*uniStatusForwarder)
+	statusValue := newMeowStatusForwarder(base, listener.Addr().String())
+	forwarder, ok := statusValue.(*meowStatusForwarder)
 	if !ok {
-		t.Fatal("status forwarder did not connect to the Uni socket")
+		t.Fatal("status forwarder did not connect to the Meow socket")
 	}
 	connection, err := listener.Accept()
 	if err != nil {
@@ -215,9 +215,9 @@ func TestUniStatusForwarderStreamsKatiActions(t *testing.T) {
 	forwarder.Close()
 
 	decoder := json.NewDecoder(connection)
-	events := make([]uniStatusEvent, 0, 4)
+	events := make([]meowStatusEvent, 0, 4)
 	for range 4 {
-		var event uniStatusEvent
+		var event meowStatusEvent
 		if err := decoder.Decode(&event); err != nil {
 			t.Fatalf("decode Kati status event %d: %v", len(events), err)
 		}

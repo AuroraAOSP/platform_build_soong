@@ -86,6 +86,20 @@ var aapt2CompileRule = pctx.AndroidStaticRule("aapt2Compile",
 	},
 	"outDir", "cFlags")
 
+var aapt2ResourceSetZip = pctx.AndroidStaticRule("aapt2ResourceSetZip",
+	blueprint.RuleParams{
+		Command2:       blueprint.NewCommand(android.SoongZip, ` -L 0 -symlinks=false -o $out -C . -r $out.rsp`),
+		Rspfile:        "$out.rsp",
+		RspfileContent: "$in",
+	})
+
+var aapt2CompileResourceSet = pctx.AndroidStaticRule("aapt2CompileResourceSet",
+	blueprint.RuleParams{
+		Command:     `${config.Aapt2Cmd} compile -o $out $cFlags --zip $in`,
+		CommandDeps: []string{"${config.Aapt2Cmd}"},
+	},
+	"cFlags")
+
 // aapt2Compile compiles resources and puts the results in the requested directory.
 func aapt2Compile(ctx android.ModuleContext, dir android.Path, paths android.Paths,
 	flags []string, productToFilter string, featureFlagsPaths android.Paths) android.WritablePaths {
@@ -108,6 +122,28 @@ func aapt2Compile(ctx android.ModuleContext, dir android.Path, paths android.Pat
 		flags = append(flags, "--feature-flags", "@"+featureFlagsPath.String())
 	}
 
+	if productToFilter == "" || productToFilter == "default" {
+		if binding := android.MeowAaptResourceArchiveBinding(ctx, paths); binding != "" {
+			zip := android.PathForModuleOut(ctx, "aapt2", dir.String(), "resources.zip")
+			flata := android.PathForModuleOut(ctx, "aapt2", dir.String(), "resources.flata")
+			ctx.Build(pctx, android.BuildParams{
+				Rule:        aapt2ResourceSetZip,
+				Description: "aapt2 collect " + dir.String(),
+				Output:      zip,
+				Variables:   map[string]string{"runa_source_globs": binding},
+			})
+			ctx.Build(pctx, android.BuildParams{
+				Rule:        aapt2CompileResourceSet,
+				Description: "aapt2 compile " + dir.String(),
+				Input:       zip,
+				Implicits:   featureFlagsPaths,
+				Output:      flata,
+				Args:        map[string]string{"cFlags": strings.Join(flags, " ")},
+			})
+			return android.WritablePaths{flata}
+		}
+	}
+
 	// Shard the input paths so that they can be processed in parallel. If we shard them into too
 	// small chunks, the additional cost of spinning up aapt2 outweighs the performance gain. The
 	// current shard size, 100, seems to be a good balance between the added cost and the gain.
@@ -117,6 +153,15 @@ func aapt2Compile(ctx android.ModuleContext, dir android.Path, paths android.Pat
 	// starting actions by a factor of 100, at the expense of recompiling more files when one
 	// changes.  Since the individual compiles are trivial it's a good tradeoff.
 	shards := android.ShardPaths(paths, AAPT2_SHARD_SIZE)
+	if recorder, ok := ctx.(interface {
+		RecordMeowAaptOutputMapping(string, string, string, string)
+	}); ok {
+		outputDir := android.PathForModuleOut(ctx, "aapt2", dir.String()).String()
+		for _, resource := range paths {
+			recorder.RecordMeowAaptOutputMapping(resource.String(),
+				pathToAapt2Path(ctx, resource).String(), dir.String(), outputDir)
+		}
+	}
 
 	ret := make(android.WritablePaths, 0, len(paths))
 

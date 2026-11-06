@@ -97,7 +97,7 @@ func init() {
 	// the time to remove them yet
 	flag.BoolVar(&cmdlineArgs.RunGoTests, "t", false, "build and run go tests during bootstrap")
 	flag.BoolVar(&cmdlineArgs.IncrementalBuildActions, "incremental-build-actions", false, "generate build actions incrementally")
-	flag.BoolVar(&cmdlineArgs.ShardNinja, "uni-ninja-shards", false, "write the Soong Ninja graph as reusable shards for uni")
+	flag.BoolVar(&cmdlineArgs.ShardNinja, "meow-ninja-shards", false, "write the Soong Ninja graph as reusable shards for meow")
 	flag.StringVar(&cmdlineArgs.PartialAnalysisTargets, "partial-analysis-targets", "", "partial analysis targets")
 	flag.BoolVar(&cmdlineArgs.IncrementalProviderTest, "incremental-provider-test", false, "test incremental providers restoring")
 	flag.StringVar(&cmdlineArgs.IncrementalDebugFile, "incremental-debug-file", "", "incremental debug file")
@@ -272,7 +272,7 @@ func writeNinjaHint(ctx *android.Context) error {
 	return nil
 }
 
-func writeUniR8Modules(ctx *android.Context, path string) error {
+func writeMeowR8Modules(ctx *android.Context, path string) error {
 	if path == "" {
 		return nil
 	}
@@ -541,7 +541,7 @@ func main() {
 	}
 	ctx.Register()
 	finalOutputFile, ninjaDeps := runSoongOnlyBuild(ctx)
-	maybeQuit(writeUniR8Modules(ctx, availableEnv["UNI_R8_MODULES_FILE"]), "write uni R8 module list")
+	maybeQuit(writeMeowR8Modules(ctx, availableEnv["MEOW_R8_MODULES_FILE"]), "write meow R8 module list")
 
 	ninjaDeps = append(ninjaDeps, configuration.ProductVariablesFileName)
 	ninjaDeps = append(ninjaDeps, usedEnvFile)

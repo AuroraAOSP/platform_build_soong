@@ -302,12 +302,18 @@ func bootstrapEpochCleanup(ctx Context, config Config) {
 
 const (
 	traditionalSoongNinjaMode = "traditional-v1"
-	uniSoongNinjaMode         = "uni-sharded-v1"
+	meowSoongNinjaMode        = "meow-sharded-v1"
 )
 
 func soongNinjaGenerationMode(config Config) string {
-	if config.UseUniNinjaShards() {
-		return uniSoongNinjaMode
+	if config.MeowDynamicGlobs() {
+		if config.UseMeowNinjaShards() {
+			return meowSoongNinjaMode + "-source-sets-v1"
+		}
+		return traditionalSoongNinjaMode + "-source-sets-v1"
+	}
+	if config.UseMeowNinjaShards() {
+		return meowSoongNinjaMode
 	}
 	return traditionalSoongNinjaMode
 }
@@ -361,8 +367,8 @@ func removeSoongNinjaOutputs(ninjaFile string) error {
 
 func soongAnalysisArgs(config Config) []string {
 	var args []string
-	if config.UseUniNinjaShards() {
-		args = append(args, "--uni-ninja-shards")
+	if config.UseMeowNinjaShards() {
+		args = append(args, "--meow-ninja-shards")
 	}
 	if config.UseIncrementalBuildActions() {
 		args = append(args, "--incremental-build-actions")
@@ -737,9 +743,9 @@ func runSoong(ctx Context, config Config, enforceNoSoongOutput bool) {
 
 		fifo := filepath.Join(config.OutDir(), ".ninja_fifo")
 		bootstrapStatus := newSoongBootstrapStatus(ctx.Status.StartTool(), config.SoongNinjaFile())
-		statusSocket, _ := config.Environment().Get("UNI_STATUS_SOCKET")
-		ninjaStatus := newUniStatusForwarder(bootstrapStatus, statusSocket)
-		if forwarder, ok := ninjaStatus.(*uniStatusForwarder); ok {
+		statusSocket, _ := config.Environment().Get("MEOW_STATUS_SOCKET")
+		ninjaStatus := newMeowStatusForwarder(bootstrapStatus, statusSocket)
+		if forwarder, ok := ninjaStatus.(*meowStatusForwarder); ok {
 			defer forwarder.Close()
 		}
 		nr := status.NewNinjaReader(ctx, ninjaStatus, fifo, ctx.SigNumFunc)
@@ -1024,7 +1030,12 @@ func checkGlobs(ctx Context, config Config, finalOutFile string) error {
 	}
 	globCheckStartTime := time.Now().UnixMicro()
 
-	hasChangedGlobs, err := pathtools.CheckForChangedGlobs(pathtools.OsFs, globsFile, globsTimeMicros)
+	var hasChangedGlobs bool
+	if statePath, _ := config.Environment().Get("MEOW_STATE_FILE"); config.MeowDynamicGlobs() || statePath != "" {
+		hasChangedGlobs, err = pathtools.CheckForChangedGlobsForMeow(pathtools.OsFs, globsFile, globsTimeMicros)
+	} else {
+		hasChangedGlobs, err = pathtools.CheckForChangedGlobs(pathtools.OsFs, globsFile, globsTimeMicros)
+	}
 	if err != nil {
 		if config.EnforceNoReanalysis() {
 			msg := fmt.Sprintf("Reanalysis will run due to glob error: %s", err.Error())

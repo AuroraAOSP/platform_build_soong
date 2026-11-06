@@ -44,7 +44,7 @@ func SetupOutDir(ctx Context, config Config) {
 	ensureEmptyFileExists(ctx, filepath.Join(config.OutDir(), ".out-dir"))
 
 	if buildDateTimeFile, ok := config.environ.Get("BUILD_DATETIME_FILE"); ok {
-		if config.UniNinjaMode() {
+		if config.MeowNinjaMode() {
 			writeValueIfChanged(ctx, buildDateTimeFile, config.buildDateTime)
 		} else {
 			err := os.WriteFile(buildDateTimeFile, []byte(config.buildDateTime), 0666) // a+rw
@@ -109,14 +109,14 @@ builddir = {{.OutDir}}
 {{end -}}
 pool highmem_pool
  depth = {{.HighmemParallel}}
-pool uni_r8_pool
- depth = {{.UniR8Parallel}}
-pool uni_rust_pool
- depth = {{.UniRustParallel}}
-pool uni_java_pool
- depth = {{.UniJavaParallel}}
-pool uni_kotlin_pool
- depth = {{.UniKotlinParallel}}
+pool meow_r8_pool
+ depth = {{.MeowR8Parallel}}
+pool meow_rust_pool
+ depth = {{.MeowRustParallel}}
+pool meow_java_pool
+ depth = {{.MeowJavaParallel}}
+pool meow_kotlin_pool
+ depth = {{.MeowKotlinParallel}}
 {{if and (not .SkipKatiNinja) .HasKatiSuffix}}
 subninja {{.KatiBuildNinjaFile}}
 subninja {{.KatiPackageNinjaFile}}
@@ -130,7 +130,7 @@ subninja {{.SoongNinjaFile}}
 
 func createCombinedBuildNinjaFile(ctx Context, config Config) {
 	// If we're in SkipKati mode but want to run kati ninja, skip creating this file if it already exists
-	if config.SkipKati() && !config.SkipKatiNinja() && !config.UniNinjaMode() {
+	if config.SkipKati() && !config.SkipKatiNinja() && !config.MeowNinjaMode() {
 		if _, err := os.Stat(config.CombinedNinjaFile()); err == nil || !os.IsNotExist(err) {
 			return
 		}
@@ -283,6 +283,10 @@ func Build(ctx Context, config Config) {
 		return
 	}
 
+	if _, err := meowSourceSetNinjaArgs(config); err != nil {
+		ctx.Fatal(err)
+	}
+
 	// Make sure that no other Soong process is running with the same output directory
 	buildLock := BecomeSingletonOrFail(ctx, config)
 	defer buildLock.Unlock()
@@ -391,7 +395,7 @@ func Build(ctx Context, config Config) {
 
 	// Still generate the kati suffix in soong-only builds because soong-only still uses kati for
 	// the packaging step. Also, the kati suffix is used for the combined ninja file.
-	if !config.UniNinjaMode() {
+	if !config.MeowNinjaMode() {
 		genKatiSuffix(ctx, config)
 	}
 
@@ -404,7 +408,7 @@ func Build(ctx Context, config Config) {
 		runKatiBuild(ctx, config)
 		runKatiPackage(ctx, config)
 
-	} else if what&RunKatiNinja != 0 && !config.UniNinjaMode() {
+	} else if what&RunKatiNinja != 0 && !config.MeowNinjaMode() {
 		// Load last Kati Suffix if it exists
 		if katiSuffix, err := os.ReadFile(config.LastKatiSuffixFile()); err == nil {
 			ctx.Verboseln("Loaded previous kati config:", string(katiSuffix))
@@ -412,7 +416,7 @@ func Build(ctx Context, config Config) {
 		}
 	}
 
-	if !config.UniNinjaMode() {
+	if !config.MeowNinjaMode() {
 		os.WriteFile(config.LastKatiSuffixFile(), []byte(config.KatiSuffix()), 0666) // a+rw
 	}
 
@@ -432,14 +436,14 @@ func Build(ctx Context, config Config) {
 	}
 
 	if what&RunNinja != 0 {
-		if what&RunKati != 0 || (config.UniNinjaMode() && config.UniNinjaPhase() == "first") {
+		if what&RunKati != 0 || (config.MeowNinjaMode() && config.MeowNinjaPhase() == "first") {
 			installCleanIfNecessary(ctx, config)
 		}
-		if !config.UniNinjaMode() || config.UniNinjaPhase() == "first" || config.UniNinjaPhase() == "only" {
+		if !config.MeowNinjaMode() || config.MeowNinjaPhase() == "first" || config.MeowNinjaPhase() == "only" {
 			partialCompileCleanIfNecessary(ctx, config)
 		}
 		runNinjaForBuild(ctx, config)
-		if !config.UniNinjaMode() || config.UniNinjaPhase() == "final" || config.UniNinjaPhase() == "only" {
+		if !config.MeowNinjaMode() || config.MeowNinjaPhase() == "final" || config.MeowNinjaPhase() == "only" {
 			updateBuildIdDir(ctx, config)
 
 			runUpdateApi(ctx, config)
@@ -448,8 +452,8 @@ func Build(ctx Context, config Config) {
 		}
 	}
 
-	if what&RunDistActions != 0 && !config.UniPrepareMode() &&
-		(!config.UniNinjaMode() || config.UniNinjaPhase() == "final" || config.UniNinjaPhase() == "only") {
+	if what&RunDistActions != 0 && !config.MeowPrepareMode() &&
+		(!config.MeowNinjaMode() || config.MeowNinjaPhase() == "final" || config.MeowNinjaPhase() == "only") {
 		runDistActions(ctx, config)
 	}
 	done = true

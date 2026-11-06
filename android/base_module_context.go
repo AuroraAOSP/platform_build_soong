@@ -15,10 +15,13 @@
 package android
 
 import (
+	"encoding/base64"
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/google/blueprint"
 	"github.com/google/blueprint/proptools"
@@ -220,8 +223,492 @@ type baseModuleContext struct {
 	proxyWalkPath []ModuleProxy
 	tagPath       []blueprint.DependencyTag
 
-	strictVisitDeps bool // If true, enforce that all dependencies are enabled
+	strictVisitDeps        bool // If true, enforce that all dependencies are enabled
+	meowSourceGlobMu       sync.Mutex
+	meowSourceGlobs        []meowSourceGlob
+	meowSourceObjects      map[string]string
+	meowAaptGlobs          []meowSourceGlob
+	meowAaptOutputs        map[string]meowAaptOutput
+	meowHandledSourceGlobs map[string]bool
+	meowHandledAaptGlobs   map[string]uint8
+}
 
+type meowSourceGlob struct {
+	pattern  string
+	excludes []string
+	matches  []string
+}
+
+// The native meow frontend does not use the phased scheduler state file.
+func MeowSourceGlobsEnabled(config Config) bool {
+	return config.IsEnvTrue("MEOW_DYNAMIC_GLOBS") || config.Getenv("MEOW_STATE_FILE") != ""
+}
+
+func meowSourceGlobKey(glob meowSourceGlob) string {
+	excludes := slices.Clone(glob.excludes)
+	slices.Sort(excludes)
+	return glob.pattern + "\x00" + strings.Join(excludes, "\x00")
+}
+
+func (b *baseModuleContext) unhandledMeowSourceGlobs() []meowSourceGlob {
+	var result []meowSourceGlob
+	for _, glob := range b.meowSourceGlobs {
+		if !b.meowHandledSourceGlobs[meowSourceGlobKey(glob)] {
+			result = append(result, glob)
+		}
+	}
+	for _, glob := range b.meowAaptGlobs {
+		// Resource membership needs both a compile template and a consumer.
+		if b.meowHandledAaptGlobs[meowSourceGlobKey(glob)] != 3 {
+			result = append(result, glob)
+		}
+	}
+	return result
+}
+
+func (b *baseModuleContext) finalizeMeowSourceGlobs() error {
+	if !MeowSourceGlobsEnabled(b.Config()) {
+		return nil
+	}
+	b.meowSourceGlobMu.Lock()
+	unhandled := b.unhandledMeowSourceGlobs()
+	b.meowSourceGlobMu.Unlock()
+	for _, glob := range unhandled {
+		// Register an ordinary use in Blueprint as well. It must not skip a
+		// source glob merely because a module requested tracking: an emitted
+		// runtime consumer/template must actually have claimed it.
+		if _, err := b.GlobWithDeps(glob.pattern, glob.excludes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type meowAaptOutput struct {
+	output      string
+	resourceDir string
+	outputDir   string
+}
+
+// RecordMeowSourceObjectMapping records the object produced for a source path
+// matched by a Meow source glob. Runa uses this mapping to update C/C++ link
+// inputs when the source set changes without rerunning Soong.
+func (b *baseModuleContext) RecordMeowSourceObjectMapping(source, object string) {
+	if !MeowSourceGlobsEnabled(b.Config()) {
+		return
+	}
+	b.meowSourceGlobMu.Lock()
+	defer b.meowSourceGlobMu.Unlock()
+	if b.meowSourceObjects == nil {
+		b.meowSourceObjects = make(map[string]string)
+	}
+	b.meowSourceObjects[source] = object
+}
+
+func (b *baseModuleContext) GlobWithDepsForMeowSource(pattern string, excludes []string) ([]string, error) {
+	if !MeowSourceGlobsEnabled(b.Config()) {
+		return b.GlobWithDeps(pattern, excludes)
+	}
+	globContext, ok := b.bp.(interface {
+		GlobWithDepsForMeowSource(string, []string) ([]string, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("Meow source glob refresh is unavailable for %q", pattern)
+	}
+	matches, err := globContext.GlobWithDepsForMeowSource(pattern, excludes)
+	if err != nil {
+		return nil, err
+	}
+	files := matches[:0]
+	for _, match := range matches {
+		if !strings.HasSuffix(match, "/") {
+			files = append(files, match)
+		}
+	}
+	matches = files
+	if len(matches) == 0 {
+		// No action/template can be emitted for an initially empty source set.
+		// Keep Soong invalidation until a seed action exists; never silently
+		// suppress reanalysis for a glob the executor cannot yet consume.
+		_, err := b.GlobWithDeps(pattern, excludes)
+		return matches, err
+	}
+	b.meowSourceGlobMu.Lock()
+	b.meowSourceGlobs = append(b.meowSourceGlobs, meowSourceGlob{
+		pattern:  pattern,
+		excludes: slices.Clone(excludes),
+		matches:  slices.Clone(matches),
+	})
+	b.meowSourceGlobMu.Unlock()
+	return matches, nil
+}
+
+func (b *baseModuleContext) GlobWithDepsForMeowAapt(pattern string, excludes []string) ([]string, error) {
+	if !MeowSourceGlobsEnabled(b.Config()) {
+		return b.GlobWithDeps(pattern, excludes)
+	}
+	globContext, ok := b.bp.(interface {
+		GlobWithDepsForMeowSource(string, []string) ([]string, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("Meow aapt resource glob refresh is unavailable for %q", pattern)
+	}
+	matches, err := globContext.GlobWithDepsForMeowSource(pattern, excludes)
+	if err != nil {
+		return nil, err
+	}
+	files := matches[:0]
+	for _, match := range matches {
+		if !strings.HasSuffix(match, "/") {
+			files = append(files, match)
+		}
+	}
+	matches = files
+	if len(matches) == 0 {
+		_, err := b.GlobWithDeps(pattern, excludes)
+		return matches, err
+	}
+	b.meowSourceGlobMu.Lock()
+	for _, existing := range b.meowAaptGlobs {
+		if existing.pattern == pattern && slices.Equal(existing.excludes, excludes) {
+			b.meowSourceGlobMu.Unlock()
+			return matches, nil
+		}
+	}
+	b.meowAaptGlobs = append(b.meowAaptGlobs, meowSourceGlob{
+		pattern:  pattern,
+		excludes: slices.Clone(excludes),
+		matches:  slices.Clone(matches),
+	})
+	b.meowSourceGlobMu.Unlock()
+	return matches, nil
+}
+
+// RecordMeowAaptOutputMapping records the flat output produced for a resource.
+func (b *baseModuleContext) RecordMeowAaptOutputMapping(source, output, resourceDir, outputDir string) {
+	if !MeowSourceGlobsEnabled(b.Config()) {
+		return
+	}
+	b.meowSourceGlobMu.Lock()
+	defer b.meowSourceGlobMu.Unlock()
+	if b.meowAaptOutputs == nil {
+		b.meowAaptOutputs = make(map[string]meowAaptOutput)
+	}
+	b.meowAaptOutputs[source] = meowAaptOutput{
+		output: output, resourceDir: resourceDir, outputDir: outputDir,
+	}
+}
+
+func (b *baseModuleContext) meowAaptBinding(inputs Paths, compile bool) string {
+	if !MeowSourceGlobsEnabled(b.Config()) {
+		return ""
+	}
+	b.meowSourceGlobMu.Lock()
+	defer b.meowSourceGlobMu.Unlock()
+	if len(b.meowAaptGlobs) == 0 || len(b.meowAaptOutputs) == 0 {
+		return ""
+	}
+	inputSet := make(map[string]struct{}, len(inputs))
+	for _, input := range inputs {
+		inputSet[input.String()] = struct{}{}
+	}
+	type encodedGroup struct {
+		glob    meowSourceGlob
+		outputs []meowAaptOutput
+	}
+	var groups []encodedGroup
+	for _, glob := range b.meowAaptGlobs {
+		if len(glob.matches) == 0 {
+			continue
+		}
+		selected := false
+		complete := true
+		group := encodedGroup{glob: glob}
+		for _, source := range glob.matches {
+			mapping, ok := b.meowAaptOutputs[source]
+			if !ok {
+				complete = false
+				break
+			}
+			if compile {
+				if _, ok := inputSet[source]; ok {
+					selected = true
+				}
+			} else if _, ok := inputSet[mapping.output]; ok {
+				selected = true
+			} else {
+				complete = false
+				break
+			}
+			group.outputs = append(group.outputs, mapping)
+		}
+		if complete && selected {
+			groups = append(groups, group)
+		}
+	}
+	if len(groups) == 0 {
+		return ""
+	}
+	var data strings.Builder
+	data.WriteString("A1\n")
+	data.WriteString(strconv.Itoa(len(groups)))
+	data.WriteByte('\n')
+	for _, group := range groups {
+		if b.meowHandledAaptGlobs == nil {
+			b.meowHandledAaptGlobs = make(map[string]uint8)
+		}
+		var handled uint8 = 2
+		if compile {
+			handled = 1
+		}
+		b.meowHandledAaptGlobs[meowSourceGlobKey(group.glob)] |= handled
+		if len(group.outputs) == 0 {
+			continue
+		}
+		data.WriteString(group.glob.pattern)
+		data.WriteByte('\n')
+		data.WriteString(strconv.Itoa(len(group.glob.excludes)))
+		data.WriteByte('\n')
+		for _, exclude := range group.glob.excludes {
+			data.WriteString(exclude)
+			data.WriteByte('\n')
+		}
+		data.WriteString(group.outputs[0].resourceDir)
+		data.WriteByte('\n')
+		data.WriteString(group.outputs[0].outputDir)
+		data.WriteByte('\n')
+		data.WriteString(strconv.Itoa(len(group.outputs)))
+		data.WriteByte('\n')
+		for _, mapping := range group.outputs {
+			// Source paths correspond to the glob match order.
+			for _, source := range group.glob.matches {
+				if b.meowAaptOutputs[source] == mapping {
+					data.WriteString(source)
+					data.WriteByte('\n')
+					data.WriteString(mapping.output)
+					data.WriteByte('\n')
+					break
+				}
+			}
+		}
+	}
+	return base64.RawStdEncoding.EncodeToString([]byte(data.String()))
+}
+
+func (b *baseModuleContext) meowSourceGlobBinding(inputs Paths) (string, Paths) {
+	if !MeowSourceGlobsEnabled(b.Config()) {
+		return "", inputs
+	}
+	b.meowSourceGlobMu.Lock()
+	defer b.meowSourceGlobMu.Unlock()
+	if len(b.meowSourceGlobs) == 0 || len(inputs) == 0 {
+		return "", inputs
+	}
+	inputSet := make(map[string]struct{}, len(inputs))
+	for _, input := range inputs {
+		inputSet[input.String()] = struct{}{}
+	}
+	var relevantGlobs []meowSourceGlob
+	for _, glob := range b.meowSourceGlobs {
+		// Only refresh a glob on an edge when that edge explicitly consumes
+		// the glob's complete current result. Per-file and sharded actions
+		// must not receive the whole glob result just because one member
+		// happens to be among their inputs.
+		if len(glob.matches) == 0 {
+			continue
+		}
+		// Object-producing actions are instantiated individually. In
+		// particular a single-member source glob must not turn its one compile
+		// action into a whole-input collection after a second source appears.
+		hasObjects := false
+		for _, match := range glob.matches {
+			if _, ok := b.meowSourceObjects[match]; ok {
+				hasObjects = true
+				break
+			}
+		}
+		if hasObjects {
+			continue
+		}
+		allMatchesAreInputs := true
+		for _, match := range glob.matches {
+			if _, ok := inputSet[match]; !ok {
+				allMatchesAreInputs = false
+				break
+			}
+		}
+		if allMatchesAreInputs {
+			relevantGlobs = append(relevantGlobs, glob)
+		}
+	}
+	if len(relevantGlobs) == 0 {
+		return "", inputs
+	}
+	for _, glob := range relevantGlobs {
+		if b.meowHandledSourceGlobs == nil {
+			b.meowHandledSourceGlobs = make(map[string]bool)
+		}
+		b.meowHandledSourceGlobs[meowSourceGlobKey(glob)] = true
+	}
+	return encodeMeowInputGlobs(relevantGlobs), removeMeowGlobInputs(inputs, relevantGlobs)
+}
+
+// meowResourceGlobBinding is used by rules that consume raw resources through
+// $in (or its response file), rather than embedding the paths in a command.
+func (b *baseModuleContext) meowResourceGlobBinding(inputs Paths, archive bool) (string, Paths) {
+	if !MeowSourceGlobsEnabled(b.Config()) || len(inputs) == 0 {
+		return "", inputs
+	}
+	b.meowSourceGlobMu.Lock()
+	defer b.meowSourceGlobMu.Unlock()
+	inputSet := make(map[string]bool, len(inputs))
+	for _, input := range inputs {
+		inputSet[input.String()] = true
+	}
+	var groups []meowSourceGlob
+	for _, glob := range b.meowAaptGlobs {
+		if len(glob.matches) == 0 || (archive && len(glob.matches) != len(inputSet)) {
+			continue
+		}
+		complete := true
+		for _, path := range glob.matches {
+			if !inputSet[path] {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			groups = append(groups, glob)
+			if archive {
+				if b.meowHandledAaptGlobs == nil {
+					b.meowHandledAaptGlobs = make(map[string]uint8)
+				}
+				// A stable archive output represents the entire set to all the
+				// link and packaging actions; no per-file flat edges escape.
+				b.meowHandledAaptGlobs[meowSourceGlobKey(glob)] = 3
+			}
+		}
+	}
+	if len(groups) == 0 {
+		return "", inputs
+	}
+	return encodeMeowInputGlobs(groups), removeMeowGlobInputs(inputs, groups)
+}
+
+// MeowAaptResourceArchiveBinding claims a complete raw resource set for a
+// single archive producer. Partial sets, such as product-filtered resources,
+// have to use the ordinary per-file rules instead.
+func MeowAaptResourceArchiveBinding(ctx ModuleContext, inputs Paths) string {
+	if !ctx.Config().IsEnvTrue("MEOW_DYNAMIC_GLOBS") {
+		return ""
+	}
+	if module, ok := ctx.(interface {
+		meowResourceGlobBinding(Paths, bool) (string, Paths)
+	}); ok {
+		binding, static := module.meowResourceGlobBinding(inputs, true)
+		if len(static) == 0 {
+			return binding
+		}
+	}
+	return ""
+}
+
+func removeMeowGlobInputs(inputs Paths, groups []meowSourceGlob) Paths {
+	dynamic := make(map[string]bool)
+	for _, glob := range groups {
+		for _, path := range glob.matches {
+			dynamic[path] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(inputs), func(path Path) bool {
+		return dynamic[path.String()]
+	})
+}
+
+func encodeMeowInputGlobs(globs []meowSourceGlob) string {
+	var data strings.Builder
+	data.WriteString("G1\n")
+	data.WriteString(strconv.Itoa(len(globs)))
+	data.WriteByte('\n')
+	for _, glob := range globs {
+		data.WriteString(glob.pattern)
+		data.WriteByte('\n')
+		data.WriteString(strconv.Itoa(len(glob.excludes)))
+		data.WriteByte('\n')
+		for _, exclude := range glob.excludes {
+			data.WriteString(exclude)
+			data.WriteByte('\n')
+		}
+		// No previous members: the paths are absent from the serialized edge.
+		data.WriteString("0\n")
+	}
+	return base64.RawStdEncoding.EncodeToString([]byte(data.String()))
+}
+
+func (b *baseModuleContext) meowSourceObjectBinding(inputs Paths) string {
+	if !MeowSourceGlobsEnabled(b.Config()) {
+		return ""
+	}
+	b.meowSourceGlobMu.Lock()
+	defer b.meowSourceGlobMu.Unlock()
+	if len(b.meowSourceGlobs) == 0 || len(b.meowSourceObjects) == 0 {
+		return ""
+	}
+	inputSet := make(map[string]struct{}, len(inputs))
+	for _, input := range inputs {
+		inputSet[input.String()] = struct{}{}
+	}
+	var groups []meowSourceGlob
+	for _, glob := range b.meowSourceGlobs {
+		if len(glob.matches) == 0 {
+			continue
+		}
+		complete := true
+		for _, source := range glob.matches {
+			object, ok := b.meowSourceObjects[source]
+			if !ok {
+				complete = false
+				break
+			}
+			if _, ok := inputSet[object]; !ok {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			groups = append(groups, glob)
+		}
+	}
+	if len(groups) == 0 {
+		return ""
+	}
+	var data strings.Builder
+	data.WriteString("C1\n")
+	data.WriteString(strconv.Itoa(len(groups)))
+	data.WriteByte('\n')
+	for _, glob := range groups {
+		if b.meowHandledSourceGlobs == nil {
+			b.meowHandledSourceGlobs = make(map[string]bool)
+		}
+		b.meowHandledSourceGlobs[meowSourceGlobKey(glob)] = true
+		data.WriteString(glob.pattern)
+		data.WriteByte('\n')
+		data.WriteString(strconv.Itoa(len(glob.excludes)))
+		data.WriteByte('\n')
+		for _, exclude := range glob.excludes {
+			data.WriteString(exclude)
+			data.WriteByte('\n')
+		}
+		data.WriteString(strconv.Itoa(len(glob.matches)))
+		data.WriteByte('\n')
+		for _, source := range glob.matches {
+			data.WriteString(source)
+			data.WriteByte('\n')
+			data.WriteString(b.meowSourceObjects[source])
+			data.WriteByte('\n')
+		}
+	}
+	return base64.RawStdEncoding.EncodeToString([]byte(data.String()))
 }
 
 func EqualModules(m1, m2 ModuleOrProxy) bool {

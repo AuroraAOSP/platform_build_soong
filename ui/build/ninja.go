@@ -39,7 +39,7 @@ const (
 	ninjaWeightListFileName = ".ninja_weight_list"
 )
 
-type uniStatusEvent struct {
+type meowStatusEvent struct {
 	Type                  string `json:"type"`
 	ID                    uint64 `json:"id,omitempty"`
 	Description           string `json:"description,omitempty"`
@@ -48,9 +48,9 @@ type uniStatusEvent struct {
 	EstimatedTimeUnixNano int64  `json:"estimated_time_unix_nano,omitempty"`
 }
 
-// uniStatusForwarder mirrors build action events to Uni's compact TUI.
+// meowStatusForwarder mirrors build action events to Meow's compact TUI.
 // The normal Soong status output remains the source of user-facing build logs.
-type uniStatusForwarder struct {
+type meowStatusForwarder struct {
 	status.ToolStatus
 	connection net.Conn
 	mutex      sync.Mutex
@@ -58,7 +58,7 @@ type uniStatusForwarder struct {
 	actionIDs  map[*status.Action]uint64
 }
 
-func newUniStatusForwarder(base status.ToolStatus, socket string) status.ToolStatus {
+func newMeowStatusForwarder(base status.ToolStatus, socket string) status.ToolStatus {
 	if socket == "" {
 		return base
 	}
@@ -66,16 +66,16 @@ func newUniStatusForwarder(base status.ToolStatus, socket string) status.ToolSta
 	if err != nil {
 		return base
 	}
-	forwarder := &uniStatusForwarder{
+	forwarder := &meowStatusForwarder{
 		ToolStatus: base,
 		connection: connection,
 		actionIDs:  make(map[*status.Action]uint64),
 	}
-	forwarder.send(uniStatusEvent{Type: "reset"})
+	forwarder.send(meowStatusEvent{Type: "reset"})
 	return forwarder
 }
 
-func (forwarder *uniStatusForwarder) send(event uniStatusEvent) {
+func (forwarder *meowStatusForwarder) send(event meowStatusEvent) {
 	data, err := json.Marshal(event)
 	if err != nil {
 		return
@@ -87,17 +87,17 @@ func (forwarder *uniStatusForwarder) send(event uniStatusEvent) {
 	_ = forwarder.connection.SetWriteDeadline(time.Time{})
 }
 
-func (forwarder *uniStatusForwarder) SetTotalActions(total int) {
+func (forwarder *meowStatusForwarder) SetTotalActions(total int) {
 	forwarder.ToolStatus.SetTotalActions(total)
-	forwarder.send(uniStatusEvent{Type: "total", Total: total})
+	forwarder.send(meowStatusEvent{Type: "total", Total: total})
 }
 
-func (forwarder *uniStatusForwarder) SetEstimatedTime(estimatedTime time.Time) {
+func (forwarder *meowStatusForwarder) SetEstimatedTime(estimatedTime time.Time) {
 	forwarder.ToolStatus.SetEstimatedTime(estimatedTime)
-	forwarder.send(uniStatusEvent{Type: "estimate", EstimatedTimeUnixNano: estimatedTime.UnixNano()})
+	forwarder.send(meowStatusEvent{Type: "estimate", EstimatedTimeUnixNano: estimatedTime.UnixNano()})
 }
 
-func (forwarder *uniStatusForwarder) StartAction(action *status.Action) {
+func (forwarder *meowStatusForwarder) StartAction(action *status.Action) {
 	forwarder.ToolStatus.StartAction(action)
 	forwarder.mutex.Lock()
 	forwarder.nextID++
@@ -108,7 +108,7 @@ func (forwarder *uniStatusForwarder) StartAction(action *status.Action) {
 	if description == "" {
 		description = action.Command
 	}
-	forwarder.send(uniStatusEvent{
+	forwarder.send(meowStatusEvent{
 		Type:            "start",
 		ID:              id,
 		Description:     description,
@@ -116,7 +116,7 @@ func (forwarder *uniStatusForwarder) StartAction(action *status.Action) {
 	})
 }
 
-func (forwarder *uniStatusForwarder) FinishAction(result status.ActionResult) {
+func (forwarder *meowStatusForwarder) FinishAction(result status.ActionResult) {
 	forwarder.ToolStatus.FinishAction(result)
 	forwarder.mutex.Lock()
 	id, found := forwarder.actionIDs[result.Action]
@@ -130,11 +130,11 @@ func (forwarder *uniStatusForwarder) FinishAction(result status.ActionResult) {
 				description = result.Action.Command
 			}
 		}
-		forwarder.send(uniStatusEvent{Type: "finish", ID: id, Description: description})
+		forwarder.send(meowStatusEvent{Type: "finish", ID: id, Description: description})
 	}
 }
 
-func (forwarder *uniStatusForwarder) Close() {
+func (forwarder *meowStatusForwarder) Close() {
 	_ = forwarder.connection.Close()
 }
 
@@ -144,10 +144,27 @@ func runNinjaForBuild(ctx Context, config Config) {
 	runNinja(ctx, config, config.NinjaArgs())
 }
 
+func meowSourceSetNinjaArgs(config Config) ([]string, error) {
+	if !config.MeowNinjaMode() && !config.MeowDynamicGlobs() {
+		return nil, nil
+	}
+	if config.ninjaCommand == NINJA_SISO || config.ninjaCommand == NINJA_N2 ||
+		(config.MeowDynamicGlobs() && config.ninjaCommand != NINJA_NINJA) {
+		return nil, fmt.Errorf("Meow dynamic source sets require Runa; the selected executor cannot expand them")
+	}
+	// An old executor must fail on an unknown option instead of silently
+	// ignoring metadata after Soong has skipped source-glob reanalysis.
+	return []string{"--source-globs"}, nil
+}
+
 // Constructs and runs the Ninja command line with a restricted set of
 // environment variables. It's important to restrict the environment Ninja runs
 // for hermeticity reasons, and to avoid spurious rebuilds.
 func runNinja(ctx Context, config Config, ninjaArgs []string) {
+	sourceSetArgs, err := meowSourceSetNinjaArgs(config)
+	if err != nil {
+		ctx.Fatal(err)
+	}
 	e := ctx.BeginTrace(metrics.PrimaryNinja, "ninja")
 	defer e.End()
 
@@ -155,9 +172,9 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 	// translates it to the soong_ui status output, displaying real-time
 	// progress of the build.
 	fifo := filepath.Join(config.OutDir(), ".ninja_fifo")
-	statusSocket, _ := config.Environment().Get("UNI_STATUS_SOCKET")
-	ninjaStatus := newUniStatusForwarder(ctx.Status.StartTool(), statusSocket)
-	if forwarder, ok := ninjaStatus.(*uniStatusForwarder); ok {
+	statusSocket, _ := config.Environment().Get("MEOW_STATUS_SOCKET")
+	ninjaStatus := newMeowStatusForwarder(ctx.Status.StartTool(), statusSocket)
+	if forwarder, ok := ninjaStatus.(*meowStatusForwarder); ok {
 		defer forwarder.Close()
 	}
 	nr := status.NewNinjaReader(ctx, ninjaStatus, fifo, ctx.SigNumFunc)
@@ -171,8 +188,8 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 	} else {
 		parallel = config.Parallel()
 	}
-	if config.UniNinjaMode() && config.UniNinjaPhase() != "only" && config.ninjaCommand == NINJA_SISO {
-		ctx.Fatalf("Siso cannot preserve incremental state across uni phases; use SOONG_NINJA=ninja")
+	if config.MeowNinjaMode() && config.MeowNinjaPhase() != "only" && config.ninjaCommand == NINJA_SISO {
+		ctx.Fatalf("Siso cannot preserve incremental state across meow phases; use SOONG_NINJA=ninja")
 	}
 
 	sisoExperiments := []string{}
@@ -275,7 +292,7 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 			"-w", "missingdepfile=err",
 			"-j", strconv.Itoa(parallel),
 		}
-		if config.UniNinjaMode() && config.Environment().IsEnvTrue("UNI_ASSUME_EXISTING") {
+		if config.MeowNinjaMode() && config.Environment().IsEnvTrue("MEOW_ASSUME_EXISTING") {
 			args = append(args, "-d", "assumeexisting")
 		}
 		// Missing outputs will be treated as errors.
@@ -293,6 +310,7 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 			}...)
 		}
 	}
+	args = append(args, sourceSetArgs...)
 	args = append(args, ninjaArgs...)
 
 	// TODO(jihoonkang): Remove this check once non-ninja executors start supporting action sandboxing
@@ -375,7 +393,7 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 	if cmd.Environment.IsEnvTrue("ALLOW_NINJA_ENV") {
 		ctx.Println("Allowing all environment variables during ninja; incremental builds may be unsafe.")
 	} else {
-		cmd.Environment.Allow(append([]string{
+		allowedEnv := []string{
 			// Set the path to a symbolizer (e.g. llvm-symbolizer) so ASAN-based
 			// tools can symbolize crashes.
 			"ASAN_SYMBOLIZER_PATH",
@@ -464,7 +482,13 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 			"SISO_PROJECT",
 			"SISO_CREDENTIAL_HELPER",
 			"SISO_LIMITS",
-		}, config.BuildBrokenNinjaUsesEnvVars()...)...)
+		}
+		if config.MeowNinjaMode() {
+			// Source sets are expanded while Runa loads the manifest. Meow state
+			// only enables that path; the executor does not parse state JSON.
+			allowedEnv = append(allowedEnv, "MEOW_STATE_FILE")
+		}
+		cmd.Environment.Allow(append(allowedEnv, config.BuildBrokenNinjaUsesEnvVars()...)...)
 	}
 
 	cmd.Environment.Set("DIST_DIR", config.DistDir())

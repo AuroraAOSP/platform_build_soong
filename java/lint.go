@@ -290,7 +290,7 @@ func (l *linter) writeLintProjectXML(ctx android.ModuleContext, rule *android.Ru
 
 	if len(l.resources) > 0 {
 		resourcesList := android.PathForModuleOut(ctx, "lint-resources.list")
-		cmd.FlagWithRspFileInputList("--resources ", resourcesList, l.resources)
+		cmd.FlagWithRspFileInputListForMeowResources("--resources ", resourcesList, l.resources)
 	}
 
 	if l.classes != nil {
