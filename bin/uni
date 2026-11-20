@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: The uwuAOSP Project
+# SPDX-License-Identifier: Apache-2.0
+
+printf '%s\n' \
+    'uni has been deprecated on uwuAOSP.' \
+    'Please migrate to meow/mio.' \
+    'For usage, run "meow --help" or "mio --help".' >&2
+exit 1
