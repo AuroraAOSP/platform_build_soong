@@ -45,6 +45,7 @@ type meowStatusEvent struct {
 	Description           string `json:"description,omitempty"`
 	StartedUnixNano       int64  `json:"started_unix_nano,omitempty"`
 	Total                 int    `json:"total,omitempty"`
+	Completed             int    `json:"completed,omitempty"`
 	EstimatedTimeUnixNano int64  `json:"estimated_time_unix_nano,omitempty"`
 }
 
@@ -58,7 +59,7 @@ type meowStatusForwarder struct {
 	actionIDs  map[*status.Action]uint64
 }
 
-func newMeowStatusForwarder(base status.ToolStatus, socket string) status.ToolStatus {
+func newMeowStatusForwarder(base status.ToolStatus, socket string, phase ...string) status.ToolStatus {
 	if socket == "" {
 		return base
 	}
@@ -71,8 +72,24 @@ func newMeowStatusForwarder(base status.ToolStatus, socket string) status.ToolSt
 		connection: connection,
 		actionIDs:  make(map[*status.Action]uint64),
 	}
+	if len(phase) > 0 {
+		forwarder.send(meowStatusEvent{Type: "phase", Description: phase[0]})
+	}
 	forwarder.send(meowStatusEvent{Type: "reset"})
 	return forwarder
+}
+
+// Analysis uses its own event stream, not Ninja's totals/action IDs. In
+// particular a primary soong_build action must not mask its detailed stages.
+func newMeowAnalysisForwarder(socket string) *meowStatusForwarder {
+	if socket == "" {
+		return nil
+	}
+	connection, err := net.DialTimeout("unix", socket, 250*time.Millisecond)
+	if err != nil {
+		return nil
+	}
+	return &meowStatusForwarder{connection: connection}
 }
 
 func (forwarder *meowStatusForwarder) send(event meowStatusEvent) {
@@ -173,7 +190,7 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 	// progress of the build.
 	fifo := filepath.Join(config.OutDir(), ".ninja_fifo")
 	statusSocket, _ := config.Environment().Get("MEOW_STATUS_SOCKET")
-	ninjaStatus := newMeowStatusForwarder(ctx.Status.StartTool(), statusSocket)
+	ninjaStatus := newMeowStatusForwarder(ctx.Status.StartTool(), statusSocket, "main")
 	if forwarder, ok := ninjaStatus.(*meowStatusForwarder); ok {
 		defer forwarder.Close()
 	}

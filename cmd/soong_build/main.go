@@ -505,6 +505,13 @@ func main() {
 		hookContext.SetEventStartedHook(progress.eventStarted)
 		hookContext.SetEventProgressHook(progress.eventProgress)
 	}
+	// Presentation-only: never dependency-track the transient TUI socket or
+	// enable per-module counters for ordinary/noninteractive builds.
+	if availableEnv["MEOW_STATUS_SOCKET"] != "" && statusFile != "" {
+		ctx.SetModuleProgressHook(func(completed, total int) {
+			progress.eventProgress("module_build_actions", completed, total)
+		})
+	}
 	progress.report("Initializing Android.bp analysis...")
 	android.StartBackgroundMetrics(configuration)
 

@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -742,14 +743,15 @@ func runSoong(ctx Context, config Config, enforceNoSoongOutput bool) {
 		defer e.End()
 
 		fifo := filepath.Join(config.OutDir(), ".ninja_fifo")
-		bootstrapStatus := newSoongBootstrapStatus(ctx.Status.StartTool(), config.SoongNinjaFile())
 		statusSocket, _ := config.Environment().Get("MEOW_STATUS_SOCKET")
-		ninjaStatus := newMeowStatusForwarder(bootstrapStatus, statusSocket)
+		ninjaStatus := newMeowStatusForwarder(ctx.Status.StartTool(), statusSocket, "graph")
 		if forwarder, ok := ninjaStatus.(*meowStatusForwarder); ok {
 			defer forwarder.Close()
 		}
-		nr := status.NewNinjaReader(ctx, ninjaStatus, fifo, ctx.SigNumFunc)
-		stopAnalysisStatus := monitorSoongAnalysisStatus(ctx, soongAnalysisStatusFile(config))
+		// Suppress the coarse primary action before it reaches the TUI too.
+		bootstrapStatus := newSoongBootstrapStatus(ninjaStatus, config.SoongNinjaFile())
+		nr := status.NewNinjaReader(ctx, bootstrapStatus, fifo, ctx.SigNumFunc)
+		stopAnalysisStatus := monitorSoongAnalysisStatus(ctx, soongAnalysisStatusFile(config), statusSocket)
 		defer stopAnalysisStatus()
 		func() {
 			defer nr.Close()
@@ -1074,8 +1076,9 @@ func checkGlobs(ctx Context, config Config, finalOutFile string) error {
 	return nil
 }
 
-func monitorSoongAnalysisStatus(ctx Context, statusFile string) func() {
+func monitorSoongAnalysisStatus(ctx Context, statusFile, statusSocket string) func() {
 	_ = os.Remove(statusFile)
+	interactive := newMeowAnalysisForwarder(statusSocket)
 	tool := ctx.Status.StartTool()
 	tool.SetTotalActions(11)
 	done := make(chan struct{})
@@ -1085,10 +1088,21 @@ func monitorSoongAnalysisStatus(ctx Context, statusFile string) func() {
 	var currentAction *status.Action
 	processedBytes := 0
 	bucketTotal := 0
+	bucketCompleted := 0
 	bucketActions := make(map[int]*status.Action)
+	analysisCompleted, analysisTotal := 0, 11
+	finishAction := func(action *status.Action) {
+		tool.FinishAction(status.ActionResult{Action: action})
+		analysisCompleted++
+	}
+	sendSummary := func() {
+		if interactive != nil {
+			interactive.send(meowStatusEvent{Type: "analysis_summary", Completed: analysisCompleted, Total: analysisTotal})
+		}
+	}
 	startAction := func(message string) {
 		if currentAction != nil {
-			tool.FinishAction(status.ActionResult{Action: currentAction})
+			finishAction(currentAction)
 		}
 		currentAction = &status.Action{
 			Description: message,
@@ -1099,16 +1113,23 @@ func monitorSoongAnalysisStatus(ctx Context, statusFile string) func() {
 	processLine := func(line string) {
 		fields := strings.Split(line, "\t")
 		if len(fields) == 2 && fields[0] == "stage" {
-			if fields[1] == "Writing module Ninja buckets..." {
-				return
-			}
 			if currentAction != nil {
-				tool.FinishAction(status.ActionResult{Action: currentAction})
+				finishAction(currentAction)
 				currentAction = nil
 			}
 			for bucket, action := range bucketActions {
-				tool.FinishAction(status.ActionResult{Action: action})
+				finishAction(action)
 				delete(bucketActions, bucket)
+			}
+			if interactive != nil {
+				kind := "analysis_stage"
+				if fields[1] == "Android.bp analysis complete" {
+					kind = "analysis_end"
+				}
+				interactive.send(meowStatusEvent{Type: kind, Description: fields[1], StartedUnixNano: time.Now().UnixNano(), Completed: analysisCompleted, Total: analysisTotal})
+			}
+			if fields[1] == "Writing module Ninja buckets..." {
+				return
 			}
 			if fields[1] != "Android.bp analysis complete" {
 				startAction(fields[1])
@@ -1124,23 +1145,34 @@ func monitorSoongAnalysisStatus(ctx Context, statusFile string) func() {
 			return
 		}
 		switch fields[1] {
+		case "module_build_actions":
+			if interactive != nil && value <= total {
+				interactive.send(meowStatusEvent{Type: "analysis_progress", Completed: value, Total: total})
+			}
 		case "ninja_buckets":
 			if value != 0 {
 				return
 			}
 			bucketTotal = total
+			bucketCompleted = 0
+			if interactive != nil {
+				interactive.send(meowStatusEvent{Type: "analysis_progress", Total: total})
+			}
 			if currentAction != nil {
-				tool.FinishAction(status.ActionResult{Action: currentAction})
+				finishAction(currentAction)
 				currentAction = nil
 			}
 			if total == 0 {
+				analysisTotal = 11
 				tool.SetTotalActions(11)
 				startAction("No module Ninja buckets need updating")
 			} else {
 				// Replace the generic bucket-writing stage with one action for
 				// every dirty bucket. Up to eight run concurrently.
-				tool.SetTotalActions(10 + total)
+				analysisTotal = 10 + total
+				tool.SetTotalActions(analysisTotal)
 			}
+			sendSummary()
 		case "ninja_bucket_start":
 			if total != bucketTotal || total == 0 || value == 0 || value > total {
 				return
@@ -1159,20 +1191,29 @@ func monitorSoongAnalysisStatus(ctx Context, statusFile string) func() {
 				return
 			}
 			if action, exists := bucketActions[value]; exists {
-				tool.FinishAction(status.ActionResult{Action: action})
+				finishAction(action)
 				delete(bucketActions, value)
+				bucketCompleted++
+				sendSummary()
+				if interactive != nil {
+					interactive.send(meowStatusEvent{Type: "analysis_progress", Completed: bucketCompleted, Total: total})
+				}
 			}
 		}
 	}
 	readStatus := func() {
-		data, err := os.ReadFile(statusFile)
+		file, err := os.Open(statusFile)
 		if err != nil {
 			return
 		}
-		if processedBytes >= len(data) {
+		defer file.Close()
+		if _, err := file.Seek(int64(processedBytes), io.SeekStart); err != nil {
 			return
 		}
-		newData := data[processedBytes:]
+		newData, err := io.ReadAll(file)
+		if err != nil {
+			return
+		}
 		lastNewline := bytes.LastIndexByte(newData, '\n')
 		if lastNewline < 0 {
 			return
@@ -1210,6 +1251,10 @@ func monitorSoongAnalysisStatus(ctx Context, statusFile string) func() {
 			tool.FinishAction(status.ActionResult{Action: action})
 		}
 		tool.Finish()
+		if interactive != nil {
+			interactive.send(meowStatusEvent{Type: "analysis_end"})
+			interactive.Close()
+		}
 		_ = os.Remove(statusFile)
 	}
 }

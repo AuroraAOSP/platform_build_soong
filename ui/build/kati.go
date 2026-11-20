@@ -233,7 +233,7 @@ func runKati(ctx Context, config Config, e *TraceEvent, extraSuffix string, args
 	// Set up the ToolStatus command line reader for Kati for a consistent UI
 	// for the user.
 	statusSocket, _ := config.Environment().Get("MEOW_STATUS_SOCKET")
-	katiStatus := newMeowStatusForwarder(ctx.Status.StartTool(), statusSocket)
+	katiStatus := newMeowStatusForwarder(ctx.Status.StartTool(), statusSocket, "graph")
 	if forwarder, ok := katiStatus.(*meowStatusForwarder); ok {
 		defer forwarder.Close()
 	}

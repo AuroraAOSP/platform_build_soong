@@ -152,7 +152,7 @@ func TestMeowStatusForwarderStreamsNinjaActions(t *testing.T) {
 	defer listener.Close()
 
 	base := &recordingToolStatus{}
-	statusValue := newMeowStatusForwarder(base, listener.Addr().String())
+	statusValue := newMeowStatusForwarder(base, listener.Addr().String(), "main")
 	forwarder, ok := statusValue.(*meowStatusForwarder)
 	if !ok {
 		t.Fatal("status forwarder did not connect to the Meow socket")
@@ -172,23 +172,68 @@ func TestMeowStatusForwarderStreamsNinjaActions(t *testing.T) {
 	forwarder.Close()
 
 	decoder := json.NewDecoder(connection)
-	events := make([]meowStatusEvent, 0, 5)
-	for range 5 {
+	events := make([]meowStatusEvent, 0, 6)
+	for range 6 {
 		var event meowStatusEvent
 		if err := decoder.Decode(&event); err != nil {
 			t.Fatalf("decode status event %d: %v", len(events), err)
 		}
 		events = append(events, event)
 	}
-	if events[0].Type != "reset" ||
-		events[1].Type != "total" || events[1].Total != 23 ||
-		events[2].Type != "estimate" || events[2].EstimatedTimeUnixNano != estimate.UnixNano() ||
-		events[3].Type != "start" || events[3].ID == 0 || events[3].Description != action.Description ||
-		events[4].Type != "finish" || events[4].ID != events[3].ID || events[4].Description != action.Description {
+	if events[0].Type != "phase" || events[0].Description != "main" ||
+		events[1].Type != "reset" ||
+		events[2].Type != "total" || events[2].Total != 23 ||
+		events[3].Type != "estimate" || events[3].EstimatedTimeUnixNano != estimate.UnixNano() ||
+		events[4].Type != "start" || events[4].ID == 0 || events[4].Description != action.Description ||
+		events[5].Type != "finish" || events[5].ID != events[4].ID || events[5].Description != action.Description {
 		t.Fatalf("unexpected forwarded events: %+v", events)
 	}
 	if base.total != 23 || len(base.started) != 1 || len(base.finished) != 1 {
 		t.Fatalf("forwarding did not preserve normal status callbacks: %+v", base)
+	}
+}
+
+func TestSoongAnalysisStagesAndCountsReachTUI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "analysis-status")
+	listener, err := net.Listen("unix", filepath.Join(t.TempDir(), "status.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := listener.(*net.UnixListener).SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	stop := monitorSoongAnalysisStatus(testContext(), path, listener.Addr().String())
+	defer func() {
+		if stop != nil {
+			stop()
+		}
+	}()
+	connection, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Close()
+	if err := os.WriteFile(path, []byte("stage\tGenerating module build rules...\nprogress\tmodule_build_actions\t1223\t160000\nstage\tGenerating global build rules...\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	stop = nil
+	decoder := json.NewDecoder(connection)
+	var events []meowStatusEvent
+	for range 4 {
+		var event meowStatusEvent
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, event)
+	}
+	if events[0].Type != "analysis_stage" || events[0].Description != "Generating module build rules..." || events[0].StartedUnixNano <= 0 ||
+		events[0].Completed != 0 || events[0].Total != 11 ||
+		events[1].Type != "analysis_progress" || events[1].Completed != 1223 || events[1].Total != 160000 ||
+		events[2].Type != "analysis_stage" || events[2].Description != "Generating global build rules..." || events[2].Completed != 1 || events[2].Total != 11 ||
+		events[3].Type != "analysis_end" {
+		t.Fatalf("unexpected analysis stream: %+v", events)
 	}
 }
 
