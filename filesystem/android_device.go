@@ -852,7 +852,20 @@ func (a *androidDevice) distFiles(ctx android.ModuleContext) {
 			ctx.DistForGoalWithFilenameTag("droidcore-unbundled", a.targetFilesZip, namePrefix+a.targetFilesZip.Base())
 		}
 		if a.updatePackage != nil {
-			ctx.Phony("updatepackage", a.updatePackage)
+			updatePackageTarget := a.updatePackage
+			updatePackageName := ctx.Config().DeviceProduct()
+			if ctx.Config().BuildType() == "debug" {
+				updatePackageName += "_debug"
+			}
+			updatePackageName += "-img.zip"
+			updatePackageProductOut := android.PathForModuleInPartitionInstall(ctx, "", updatePackageName)
+			ctx.Build(pctx, android.BuildParams{
+				Rule:   android.CpRule,
+				Input:  a.updatePackage,
+				Output: updatePackageProductOut,
+			})
+			updatePackageTarget = updatePackageProductOut
+			ctx.Phony("updatepackage", updatePackageTarget)
 			ctx.DistForGoalWithFilenameTag("updatepackage", a.updatePackage, namePrefix+a.updatePackage.Base())
 			ctx.DistForGoalWithFilenameTag("droidcore-unbundled", a.updatePackage, namePrefix+a.updatePackage.Base())
 		}
