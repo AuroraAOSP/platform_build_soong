@@ -258,6 +258,7 @@ type BlueprintConfig struct {
 	primaryBuilderInvocations   []bootstrap.PrimaryBuilderInvocation
 	isActionSandboxedBuild      bool
 	usesExtraDevBuildRbeActions bool
+	useRBE                      bool
 }
 
 func (c BlueprintConfig) HostToolDir() string {
@@ -298,6 +299,10 @@ func (c BlueprintConfig) IsActionSandboxedBuild() bool {
 
 func (c BlueprintConfig) UsesExtraDevBuildRbeActions() bool {
 	return c.usesExtraDevBuildRbeActions
+}
+
+func (c BlueprintConfig) UseRBE() bool {
+	return c.useRBE
 }
 
 func writeEmptyFile(ctx Context, path string) {
@@ -673,6 +678,7 @@ func bootstrapBlueprint(ctx Context, config Config) {
 		primaryBuilderInvocations:   invocations,
 		isActionSandboxedBuild:      config.IsActionSandboxedBuild(),
 		usesExtraDevBuildRbeActions: config.UsesExtraDevBuildRbeActions(),
+		useRBE:                      config.UseRBE(),
 	}
 
 	// since `bootstrap.ninja` is regenerated unconditionally, we ignore the deps, i.e. little
