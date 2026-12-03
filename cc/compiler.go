@@ -458,7 +458,7 @@ func (compiler *baseCompiler) compilerFlags(ctx ModuleContext, flags Flags, deps
 	if !reuseObjs {
 		srcs := compiler.Properties.Srcs.GetOrDefault(ctx, nil)
 		exclude_srcs := compiler.Properties.Exclude_srcs.GetOrDefault(ctx, nil)
-		compiler.srcsBeforeGen = android.PathsForModuleSrcExcludes(ctx, srcs, exclude_srcs)
+		compiler.srcsBeforeGen = android.PathsForModuleSrcExcludesForMeowSource(ctx, srcs, exclude_srcs)
 		compiler.srcsBeforeGen = append(compiler.srcsBeforeGen, deps.GeneratedSources...)
 	}
 

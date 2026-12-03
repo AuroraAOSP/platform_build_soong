@@ -149,14 +149,20 @@ type configImpl struct {
 	// Either the user or product config requested that we skip soong (for the banner). The other
 	// skip flags tell whether *this* soong_ui invocation will skip kati - which will be true
 	// during lunch.
-	soongOnlyRequested                   bool
-	skipKati                             bool
-	skipKatiControlledByFlags            bool
-	skipKatiNinja                        bool
-	skipSoong                            bool
-	skipNinja                            bool
-	skipSoongTests                       bool
-	skipMetricsUpload                    bool
+	soongOnlyRequested        bool
+	skipKati                  bool
+	skipKatiControlledByFlags bool
+	skipKatiNinja             bool
+	skipSoong                 bool
+	skipNinja                 bool
+	skipSoongTests            bool
+	skipMetricsUpload         bool
+	// meow prepares the build graph once, then reuses it for a sequence of Ninja
+	// invocations. These modes are only set by soong_ui's private meow commands.
+	meowPrepareMode                      bool
+	meowNinjaMode                        bool
+	meowNinjaPhase                       string
+	meowCombinedNinjaFile                string
 	buildStartedTime                     int64 // For metrics-upload-only - manually specify a build-started time
 	buildFromSourceStub                  bool
 	incrementalBuildActions              bool
@@ -1707,6 +1713,10 @@ func (c *configImpl) SkipKatiNinja() bool {
 	return c.skipKatiNinja
 }
 
+func (c *configImpl) SetSkipKatiNinja(skip bool) {
+	c.skipKatiNinja = skip
+}
+
 func (c *configImpl) SkipSoong() bool {
 	return c.skipSoong
 }
@@ -1717,6 +1727,59 @@ func (c *configImpl) SkipNinja() bool {
 
 func (c *configImpl) SetSkipNinja(v bool) {
 	c.skipNinja = v
+}
+
+func (c *configImpl) SetMeowPrepareMode() {
+	c.meowPrepareMode = true
+	c.skipNinja = true
+	// Meow normally starts from a fresh, authoritative analysis. Allow an explicit
+	// SOONG_INCREMENTAL_ANALYSIS setting to opt into Soong's action cache for
+	// experiments and workloads that benefit from it.
+	if !c.incrementalBuildActionsExplicitlySet {
+		c.incrementalBuildActions = false
+		c.incrementalBuildActionsExplicitlySet = true
+	}
+}
+
+func (c *configImpl) MeowPrepareMode() bool {
+	return c.meowPrepareMode
+}
+
+func (c *configImpl) UseMeowNinjaShards() bool {
+	return c.meowPrepareMode
+}
+
+func (c *configImpl) UseIncrementalBuildActions() bool {
+	return c.meowPrepareMode && c.incrementalBuildActions
+}
+
+func (c *configImpl) SetMeowNinjaMode() {
+	c.meowNinjaMode = true
+	c.skipConfig = true
+	c.skipSoong = true
+	c.skipKati = true
+	c.skipKatiNinja = false
+	c.skipMetricsUpload = true
+	c.meowNinjaPhase, _ = c.environ.Get("MEOW_NINJA_PHASE")
+	if c.meowNinjaPhase == "" {
+		c.meowNinjaPhase = "only"
+	}
+}
+
+func (c *configImpl) MeowNinjaMode() bool {
+	return c.meowNinjaMode
+}
+
+func (c *configImpl) MeowDynamicGlobs() bool {
+	return c.Environment().IsEnvTrue("MEOW_DYNAMIC_GLOBS")
+}
+
+func (c *configImpl) MeowNinjaPhase() string {
+	return c.meowNinjaPhase
+}
+
+func (c *configImpl) SetMeowCombinedNinjaFile(path string) {
+	c.meowCombinedNinjaFile = path
 }
 
 func (c *configImpl) SkipConfig() bool {
@@ -1876,6 +1939,37 @@ func (c *configImpl) MidmemParallel() int {
 		c.memParallel("NINJA_MIDMEM_NUM_JOBS", true, 3*1024*1024*1024),
 		(c.Parallel()+4)/5,
 	)
+}
+
+func (c *configImpl) MeowR8Parallel() int {
+	if parallel, ok := c.environ.GetInt("NINJA_MEOW_R8_NUM_JOBS"); ok {
+		return max(1, parallel)
+	}
+	if c.UseRemoteBuild() && c.RemoteParallel() > 0 {
+		return c.RemoteParallel()
+	}
+	return c.Parallel()
+}
+
+func (c *configImpl) MeowRustParallel() int {
+	if parallel, ok := c.environ.GetInt("NINJA_MEOW_RUST_NUM_JOBS"); ok {
+		return max(1, parallel)
+	}
+	return c.Parallel()
+}
+
+func (c *configImpl) MeowJavaParallel() int {
+	if parallel, ok := c.environ.GetInt("NINJA_MEOW_JAVA_NUM_JOBS"); ok {
+		return max(1, parallel)
+	}
+	return c.Parallel()
+}
+
+func (c *configImpl) MeowKotlinParallel() int {
+	if parallel, ok := c.environ.GetInt("NINJA_MEOW_KOTLIN_NUM_JOBS"); ok {
+		return max(1, parallel)
+	}
+	return c.Parallel()
 }
 
 func (c *configImpl) memParallel(envVar string, ignoreRemote bool, minMemPerPoolProcess uint64) int {
@@ -2271,6 +2365,9 @@ func (c *configImpl) SoongNoDistNinjaFile() string {
 }
 
 func (c *configImpl) CombinedNinjaFile() string {
+	if c.meowCombinedNinjaFile != "" {
+		return c.meowCombinedNinjaFile
+	}
 	if c.katiSuffix == "" {
 		return filepath.Join(c.OutDir(), "combined.ninja")
 	}
@@ -2350,6 +2447,11 @@ func (c *configImpl) KatiBin() string {
 }
 
 func (c *configImpl) NinjaBin() string {
+	// Meow also uses the ordinary make-mode entry point. Its executor override
+	// must apply to bootstrap and main Ninja invocations, not just graph reuse.
+	if path, ok := c.Environment().Get("MEOW_NINJA_BIN"); ok && path != "" {
+		return path
+	}
 	binName := "ninja"
 	if c.UseABFS() {
 		binName = "ninjago"

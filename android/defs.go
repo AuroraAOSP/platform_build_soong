@@ -171,6 +171,17 @@ var (
 
 	// Used for processes that need somewhat significant RAM to ensure there are not too many running in parallel.
 	midmemPool = blueprint.NewBuiltinPool("midmem_pool")
+
+	// Meow limits these tool classes separately so that the executor can keep
+	// the memory-heavy parts of the graph within its own budget.
+	meowR8Pool     = blueprint.NewBuiltinPool("meow_r8_pool")
+	meowRustPool   = blueprint.NewBuiltinPool("meow_rust_pool")
+	meowJavaPool   = blueprint.NewBuiltinPool("meow_java_pool")
+	meowKotlinPool = blueprint.NewBuiltinPool("meow_kotlin_pool")
+	MeowR8Pool     = meowR8Pool
+	MeowRustPool   = meowRustPool
+	MeowJavaPool   = meowJavaPool
+	MeowKotlinPool = meowKotlinPool
 )
 
 var (

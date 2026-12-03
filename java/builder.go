@@ -94,6 +94,7 @@ var (
 	// * Saves the states of a bunch of input params, when javac executes successfully.
 	// * Runs additional tools on the output to prepare for next iteration
 	javacInc = pctx.AndroidStaticRule("javac-inc", blueprint.RuleParams{
+		Pool: android.MeowJavaPool,
 		Command: `rm -rf "$annoSrcJar.tmp" "$out.tmp" && ` +
 			`mkdir -p "$annoDir" && ` +
 			`if [ -s $out.rsp ] && [ -s $srcJarList ] ; then ` +
@@ -161,6 +162,7 @@ var (
 	// .srcjar files are unzipped into a temporary directory when compiled with javac.
 	javac = pctx.AndroidStaticRule("javac",
 		blueprint.RuleParams{
+			Pool: android.MeowJavaPool,
 			Command: `rm -rf "$outDir" "$annoDir" "$annoSrcJar.tmp" "$srcJarDir" "$out.tmp" && ` +
 				`mkdir -p "$outDir" "$annoDir" "$srcJarDir" && ` +
 				`${config.ZipSyncCmd} -d $srcJarDir -l $srcJarDir/list -f "*.java" $srcJars && ` +
@@ -270,6 +272,7 @@ var (
 
 	turbine = pctx.AndroidStaticRule("turbine",
 		blueprint.RuleParams{
+			Pool: android.MeowJavaPool,
 			Command: `${config.JavaCmd} ${config.JavaVmFlags} -jar ${config.TurbineJar} $outputFlags ` +
 				`--sources @$out.rsp ` +
 				`--javacopts ${config.CommonJdkFlags} ` +

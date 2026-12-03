@@ -15,13 +15,16 @@
 package build
 
 import (
+	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"android/soong/ui/metrics"
@@ -33,16 +36,151 @@ const (
 	ninjaWeightListFileName = ".ninja_weight_list"
 )
 
+type meowStatusEvent struct {
+	Type                  string            `json:"type"`
+	ID                    uint64            `json:"id,omitempty"`
+	Description           string            `json:"description,omitempty"`
+	StartedUnixNano       int64             `json:"started_unix_nano,omitempty"`
+	Total                 int               `json:"total,omitempty"`
+	Completed             int               `json:"completed,omitempty"`
+	EstimatedTimeUnixNano int64             `json:"estimated_time_unix_nano,omitempty"`
+	BuildConfig           map[string]string `json:"build_config,omitempty"`
+	Targets               []string          `json:"targets,omitempty"`
+}
+
+// meowStatusForwarder mirrors build action events to Meow's compact TUI.
+// The normal Soong status output remains the source of user-facing build logs.
+type meowStatusForwarder struct {
+	status.ToolStatus
+	connection net.Conn
+	mutex      sync.Mutex
+	nextID     uint64
+	actionIDs  map[*status.Action]uint64
+}
+
+func newMeowStatusForwarder(base status.ToolStatus, socket string, phase ...string) status.ToolStatus {
+	if socket == "" {
+		return base
+	}
+	connection, err := net.DialTimeout("unix", socket, 250*time.Millisecond)
+	if err != nil {
+		return base
+	}
+	forwarder := &meowStatusForwarder{
+		ToolStatus: base,
+		connection: connection,
+		actionIDs:  make(map[*status.Action]uint64),
+	}
+	if len(phase) > 0 {
+		forwarder.send(meowStatusEvent{Type: "phase", Description: phase[0]})
+	}
+	forwarder.send(meowStatusEvent{Type: "reset"})
+	return forwarder
+}
+
+// Analysis uses its own event stream, not Ninja's totals/action IDs. In
+// particular a primary soong_build action must not mask its detailed stages.
+func newMeowAnalysisForwarder(socket string) *meowStatusForwarder {
+	if socket == "" {
+		return nil
+	}
+	connection, err := net.DialTimeout("unix", socket, 250*time.Millisecond)
+	if err != nil {
+		return nil
+	}
+	return &meowStatusForwarder{connection: connection}
+}
+
+func (forwarder *meowStatusForwarder) send(event meowStatusEvent) {
+	data, err := json.Marshal(event)
+	if err != nil {
+		return
+	}
+	forwarder.mutex.Lock()
+	defer forwarder.mutex.Unlock()
+	_ = forwarder.connection.SetWriteDeadline(time.Now().Add(250 * time.Millisecond))
+	_, _ = forwarder.connection.Write(append(data, '\n'))
+	_ = forwarder.connection.SetWriteDeadline(time.Time{})
+}
+
+func (forwarder *meowStatusForwarder) SetTotalActions(total int) {
+	forwarder.ToolStatus.SetTotalActions(total)
+	forwarder.send(meowStatusEvent{Type: "total", Total: total})
+}
+
+func (forwarder *meowStatusForwarder) SetEstimatedTime(estimatedTime time.Time) {
+	forwarder.ToolStatus.SetEstimatedTime(estimatedTime)
+	forwarder.send(meowStatusEvent{Type: "estimate", EstimatedTimeUnixNano: estimatedTime.UnixNano()})
+}
+
+func (forwarder *meowStatusForwarder) StartAction(action *status.Action) {
+	forwarder.ToolStatus.StartAction(action)
+	forwarder.mutex.Lock()
+	forwarder.nextID++
+	id := forwarder.nextID
+	forwarder.actionIDs[action] = id
+	forwarder.mutex.Unlock()
+	description := action.Description
+	if description == "" {
+		description = action.Command
+	}
+	forwarder.send(meowStatusEvent{
+		Type:            "start",
+		ID:              id,
+		Description:     description,
+		StartedUnixNano: time.Now().UnixNano(),
+	})
+}
+
+func (forwarder *meowStatusForwarder) FinishAction(result status.ActionResult) {
+	forwarder.ToolStatus.FinishAction(result)
+	forwarder.mutex.Lock()
+	id, found := forwarder.actionIDs[result.Action]
+	delete(forwarder.actionIDs, result.Action)
+	forwarder.mutex.Unlock()
+	if found {
+		description := result.Description
+		if description == "" && result.Action != nil {
+			description = result.Action.Description
+			if description == "" {
+				description = result.Action.Command
+			}
+		}
+		forwarder.send(meowStatusEvent{Type: "finish", ID: id, Description: description})
+	}
+}
+
+func (forwarder *meowStatusForwarder) Close() {
+	_ = forwarder.connection.Close()
+}
+
 // Runs ninja with the arguments from the command line, as found in
 // config.NinjaArgs().
 func runNinjaForBuild(ctx Context, config Config) {
 	runNinja(ctx, config, config.NinjaArgs())
 }
 
+func meowSourceSetNinjaArgs(config Config) ([]string, error) {
+	if !config.MeowNinjaMode() && !config.MeowDynamicGlobs() {
+		return nil, nil
+	}
+	if config.ninjaCommand == NINJA_SISO || config.ninjaCommand == NINJA_N2 ||
+		(config.MeowDynamicGlobs() && config.ninjaCommand != NINJA_NINJA) {
+		return nil, fmt.Errorf("Meow dynamic source sets require Runa; the selected executor cannot expand them")
+	}
+	// An old executor must fail on an unknown option instead of silently
+	// ignoring metadata after Soong has skipped source-glob reanalysis.
+	return []string{"--source-globs"}, nil
+}
+
 // Constructs and runs the Ninja command line with a restricted set of
 // environment variables. It's important to restrict the environment Ninja runs
 // for hermeticity reasons, and to avoid spurious rebuilds.
 func runNinja(ctx Context, config Config, ninjaArgs []string) {
+	sourceSetArgs, err := meowSourceSetNinjaArgs(config)
+	if err != nil {
+		ctx.Fatal(err)
+	}
 	e := ctx.BeginTrace(metrics.PrimaryNinja, "ninja")
 	defer e.End()
 
@@ -50,7 +188,12 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 	// translates it to the soong_ui status output, displaying real-time
 	// progress of the build.
 	fifo := filepath.Join(config.OutDir(), ".ninja_fifo")
-	nr := status.NewNinjaReader(ctx, ctx.Status.StartTool(), fifo, ctx.SigNumFunc)
+	statusSocket, _ := config.Environment().Get("MEOW_STATUS_SOCKET")
+	ninjaStatus := newMeowStatusForwarder(ctx.Status.StartTool(), statusSocket, "main")
+	if forwarder, ok := ninjaStatus.(*meowStatusForwarder); ok {
+		defer forwarder.Close()
+	}
+	nr := status.NewNinjaReader(ctx, ninjaStatus, fifo, ctx.SigNumFunc)
 	defer ctx.RecordBuildActionMetrics()
 	defer nr.Close()
 
@@ -61,6 +204,9 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 		parallel = config.RemoteParallel()
 	} else {
 		parallel = config.Parallel()
+	}
+	if config.MeowNinjaMode() && config.MeowNinjaPhase() != "only" && config.ninjaCommand == NINJA_SISO {
+		ctx.Fatalf("Siso cannot preserve incremental state across meow phases; use SOONG_NINJA=ninja")
 	}
 
 	sisoExperiments := []string{}
@@ -235,6 +381,9 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 			"-w", "missingdepfile=err",
 			"-j", strconv.Itoa(parallel),
 		}
+		if config.MeowNinjaMode() && config.Environment().IsEnvTrue("MEOW_ASSUME_EXISTING") {
+			args = append(args, "-d", "assumeexisting")
+		}
 		// Missing outputs will be treated as errors.
 		// BUILD_BROKEN_MISSING_OUTPUTS can be used to bypass this check.
 		if !config.BuildBrokenMissingOutputs() {
@@ -250,6 +399,7 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 			}...)
 		}
 	}
+	args = append(args, sourceSetArgs...)
 	args = append(args, ninjaArgs...)
 
 	switch config.ActionSandboxingType() {
@@ -432,6 +582,11 @@ func runNinja(ctx Context, config Config, ninjaArgs []string) {
 			"SISO_CREDENTIAL_HELPER",
 			"SISO_LIMITS",
 		}, config.BuildBrokenNinjaUsesEnvVars()...)...)
+		if config.MeowNinjaMode() {
+			// Source sets are expanded while Runa loads the manifest. Meow state
+			// only enables that path; the executor does not parse state JSON.
+			cmd.Environment.Allow("MEOW_STATE_FILE")
+		}
 	}
 
 	cmd.Environment.Set("DIST_DIR", config.DistDir())

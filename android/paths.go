@@ -604,10 +604,11 @@ func PathsForModuleSrc(ctx ModuleMissingDepsPathContext, paths []string) Paths {
 }
 
 type SourceInput struct {
-	Context      ModuleMissingDepsPathContext
-	Paths        []string
-	ExcludePaths []string
-	IncludeDirs  bool
+	Context              ModuleMissingDepsPathContext
+	Paths                []string
+	ExcludePaths         []string
+	IncludeDirs          bool
+	TrackMeowSourceGlobs bool
 }
 
 // PathsForModuleSrcExcludes returns a Paths{} containing the resolved references in paths, minus
@@ -634,6 +635,19 @@ func PathsForModuleSrcExcludes(ctx ModuleMissingDepsPathContext, paths, excludes
 		Paths:        paths,
 		ExcludePaths: excludes,
 		IncludeDirs:  true,
+	})
+}
+
+// PathsForModuleSrcExcludesForMeowSource is used for language source
+// properties whose glob membership Meow's executor can refresh without
+// rerunning Soong. Metadata is recorded only when Meow is driving the build.
+func PathsForModuleSrcExcludesForMeowSource(ctx ModuleMissingDepsPathContext, paths, excludes []string) Paths {
+	return PathsRelativeToModuleSourceDir(SourceInput{
+		Context:              ctx,
+		Paths:                paths,
+		ExcludePaths:         excludes,
+		IncludeDirs:          true,
+		TrackMeowSourceGlobs: true,
 	})
 }
 
@@ -963,10 +977,11 @@ func PathsAndMissingDepsRelativeToModuleSourceDir(input SourceInput) (Paths, []s
 	expandedSrcFiles := make(Paths, 0, len(input.Paths))
 	for _, s := range input.Paths {
 		srcFiles, err := expandOneSrcPath(sourcePathInput{
-			context:          input.Context,
-			path:             s,
-			expandedExcludes: expandedExcludes,
-			includeDirs:      input.IncludeDirs,
+			context:              input.Context,
+			path:                 s,
+			expandedExcludes:     expandedExcludes,
+			includeDirs:          input.IncludeDirs,
+			trackMeowSourceGlobs: input.TrackMeowSourceGlobs,
 		})
 		if depErr, ok := err.(missingDependencyError); ok {
 			missingDeps = append(missingDeps, depErr.missingDeps...)
@@ -989,10 +1004,11 @@ func (e missingDependencyError) Error() string {
 }
 
 type sourcePathInput struct {
-	context          ModuleWithDepsPathContext
-	path             string
-	expandedExcludes []string
-	includeDirs      bool
+	context              ModuleWithDepsPathContext
+	path                 string
+	expandedExcludes     []string
+	includeDirs          bool
+	trackMeowSourceGlobs bool
 }
 
 // Expands one path string to Paths rooted from the module's local source
@@ -1021,7 +1037,20 @@ func expandOneSrcPath(input sourcePathInput) (Paths, error) {
 	} else {
 		p := pathForModuleSrc(input.context, input.path)
 		if pathtools.IsGlob(input.path) {
-			paths := GlobFiles(input.context, pathtools.GlobArgs{Pattern: p.String(), Excludes: input.expandedExcludes})
+			args := pathtools.GlobArgs{Pattern: p.String(), Excludes: input.expandedExcludes}
+			if input.trackMeowSourceGlobs && MeowSourceGlobsEnabled(input.context.Config()) {
+				if sourceGlobContext, ok := input.context.(interface {
+					GlobWithDepsForMeowSource(pathtools.GlobArgs) ([]string, error)
+				}); ok {
+					matches, err := sourceGlobContext.GlobWithDepsForMeowSource(args)
+					if err != nil {
+						input.context.ModuleErrorf("glob: %s", err.Error())
+					}
+					paths := pathsForModuleSrcFromFullPath(input.context, matches, false)
+					return PathsWithModuleSrcSubDir(input.context, paths, ""), nil
+				}
+			}
+			paths := GlobFiles(input.context, args)
 			return PathsWithModuleSrcSubDir(input.context, paths, ""), nil
 		} else {
 			if exists, _, err := input.context.Config().fs.Exists(p.String()); err != nil {

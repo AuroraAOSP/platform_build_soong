@@ -104,6 +104,14 @@ pool highmem_pool
  depth = {{.HighmemParallel}}
 pool midmem_pool
  depth = {{.MidmemParallel}}
+pool meow_r8_pool
+ depth = {{.MeowR8Parallel}}
+pool meow_rust_pool
+ depth = {{.MeowRustParallel}}
+pool meow_java_pool
+ depth = {{.MeowJavaParallel}}
+pool meow_kotlin_pool
+ depth = {{.MeowKotlinParallel}}
 {{if and (not .SkipKatiNinja) .HasKatiSuffix}}
 subninja {{.KatiBuildNinjaFile}}
 subninja {{.KatiPackageNinjaFile}}
@@ -117,12 +125,15 @@ subninja {{.SoongNinjaFile}}
 
 func createCombinedBuildNinjaFile(ctx Context, config Config) {
 	// If we're in SkipKati mode but want to run kati ninja, skip creating this file if it already exists
-	if config.SkipKati() && !config.SkipKatiNinja() {
+	if config.SkipKati() && !config.SkipKatiNinja() && !config.MeowNinjaMode() {
 		if _, err := os.Stat(config.CombinedNinjaFile()); err == nil || !os.IsNotExist(err) {
 			return
 		}
 	}
 
+	if err := os.MkdirAll(filepath.Dir(config.CombinedNinjaFile()), 0777); err != nil {
+		ctx.Fatalln("Failed to create combined ninja directory:", err)
+	}
 	file, err := os.Create(config.CombinedNinjaFile())
 	if err != nil {
 		ctx.Fatalln("Failed to create combined ninja file:", err)
@@ -267,6 +278,10 @@ func Build(ctx Context, config Config) {
 		return
 	}
 
+	if _, err := meowSourceSetNinjaArgs(config); err != nil {
+		ctx.Fatal(err)
+	}
+
 	// Make sure that no other Soong process is running with the same output directory
 	buildLock := BecomeSingletonOrFail(ctx, config)
 	defer buildLock.Unlock()
@@ -349,7 +364,9 @@ func Build(ctx Context, config Config) {
 
 	// Still generate the kati suffix in soong-only builds because soong-only still uses kati for
 	// the packaging step. Also, the kati suffix is used for the combined ninja file.
-	genKatiSuffix(ctx, config)
+	if !config.MeowNinjaMode() {
+		genKatiSuffix(ctx, config)
+	}
 
 	// When USE_RBEPROXY=false and SOONG_BOOTSTRAP_WITH_RBE, "creshelper" needs to have finished
 	// its initialization before we run soong_build.
@@ -369,7 +386,7 @@ func Build(ctx Context, config Config) {
 		runKatiBuild(ctx, config)
 		runKatiPackage(ctx, config)
 
-	} else if what&RunKatiNinja != 0 {
+	} else if what&RunKatiNinja != 0 && !config.MeowNinjaMode() {
 		// Load last Kati Suffix if it exists
 		if katiSuffix, err := os.ReadFile(config.LastKatiSuffixFile()); err == nil {
 			ctx.Verboseln("Loaded previous kati config:", string(katiSuffix))
@@ -377,7 +394,9 @@ func Build(ctx Context, config Config) {
 		}
 	}
 
-	os.WriteFile(config.LastKatiSuffixFile(), []byte(config.KatiSuffix()), 0666) // a+rw
+	if !config.MeowNinjaMode() {
+		os.WriteFile(config.LastKatiSuffixFile(), []byte(config.KatiSuffix()), 0666) // a+rw
+	}
 
 	// Write combined ninja file
 	createCombinedBuildNinjaFile(ctx, config)
@@ -389,22 +408,27 @@ func Build(ctx Context, config Config) {
 	}
 
 	if what&RunNinja != 0 {
-		if what&RunKati != 0 {
+		if what&RunKati != 0 || (config.MeowNinjaMode() && config.MeowNinjaPhase() == "first") {
 			installCleanIfNecessary(ctx, config)
 		}
-		partialCompileCleanIfNecessary(ctx, config)
+		if !config.MeowNinjaMode() || config.MeowNinjaPhase() == "first" || config.MeowNinjaPhase() == "only" {
+			partialCompileCleanIfNecessary(ctx, config)
+		}
 		cleanCheckApiDir(ctx, config)
 		runNinjaForBuild(ctx, config)
-		updateBuildIdDir(ctx, config)
+		if !config.MeowNinjaMode() || config.MeowNinjaPhase() == "final" || config.MeowNinjaPhase() == "only" {
+			updateBuildIdDir(ctx, config)
 
-		runUpdateApi(ctx, config)
-		runUpdateAidlApi(ctx, config)
-		runCheckApi(ctx, config)
-		createCompDbSymlink(ctx, config)
-		createRustProjectSymlink(ctx, config)
+			runUpdateApi(ctx, config)
+			runUpdateAidlApi(ctx, config)
+			runCheckApi(ctx, config)
+			createCompDbSymlink(ctx, config)
+			createRustProjectSymlink(ctx, config)
+		}
 	}
 
-	if what&RunDistActions != 0 {
+	if what&RunDistActions != 0 && !config.MeowPrepareMode() &&
+		(!config.MeowNinjaMode() || config.MeowNinjaPhase() == "final" || config.MeowNinjaPhase() == "only") {
 		runDistActions(ctx, config)
 	}
 	done = true

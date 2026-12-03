@@ -22,7 +22,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"android/soong/android"
@@ -35,15 +38,18 @@ import (
 	"github.com/google/blueprint/bootstrap"
 	"github.com/google/blueprint/deptools"
 	"github.com/google/blueprint/metrics"
+	"github.com/google/blueprint/pathtools"
 	"github.com/google/blueprint/proptools"
 )
 
 var (
 	topDir           string
 	availableEnvFile string
+	analysisEnvFile  string
 
 	delveListen string
 	delvePath   string
+	statusFile  string
 
 	cmdlineArgs android.CmdArgs
 )
@@ -61,8 +67,10 @@ func init() {
 	flag.StringVar(&topDir, "top", "", "Top directory of the Android source tree")
 	flag.StringVar(&cmdlineArgs.SoongOutDir, "soong_out", "", "Soong output directory (usually $TOP/out/soong)")
 	flag.StringVar(&availableEnvFile, "available_env", "", "File containing available environment variables")
+	flag.StringVar(&analysisEnvFile, "analysis_env", "", "File containing runtime-only analysis settings")
 	flag.StringVar(&cmdlineArgs.OutDir, "out", "", "the ninja builddir directory")
 	flag.StringVar(&cmdlineArgs.ModuleListFile, "l", "", "file that lists filepaths to parse")
+	flag.StringVar(&statusFile, "status-file", "", "file used to report analysis progress")
 	flag.StringVar(&cmdlineArgs.KatiSuffix, "kati_suffix", "", "the suffix for kati and ninja files, so that different configurations don't clobber each other")
 	flag.BoolVar(&cmdlineArgs.KatiEnabled, "kati_enabled", false, "If the main kati build phase is enabled. False for soong-only builds")
 
@@ -86,6 +94,7 @@ func init() {
 	// the time to remove them yet
 	flag.BoolVar(&cmdlineArgs.RunGoTests, "t", false, "build and run go tests during bootstrap")
 	flag.BoolVar(&cmdlineArgs.IncrementalBuildActions, "incremental-build-actions", false, "generate build actions incrementally")
+	flag.BoolVar(&cmdlineArgs.ShardNinja, "meow-ninja-shards", false, "write the Soong Ninja graph as reusable shards for meow")
 	flag.StringVar(&cmdlineArgs.PartialAnalysisTargets, "partial-analysis-targets", "", "partial analysis targets")
 	flag.StringVar(&cmdlineArgs.PartialAnalysisTargetsFromFile, "partial-analysis-targets-from-file", "", "partial analysis targets from file")
 	flag.BoolVar(&cmdlineArgs.IncrementalProviderTest, "incremental-provider-test", false, "test incremental providers restoring")
@@ -96,6 +105,97 @@ func init() {
 	// write out text protos in command lines, and command line changes trigger
 	// rebuilds).
 	androidProtobuf.DisableRand()
+}
+
+type analysisProgress struct {
+	file         string
+	blueprintCnt int
+	mutex        sync.Mutex
+	lastStage    string
+}
+
+type analysisEventHookContext interface {
+	SetEventStartedHook(func(string))
+	SetEventProgressHook(func(string, int, int))
+}
+
+func newAnalysisProgress(file, moduleListFile string) *analysisProgress {
+	p := &analysisProgress{file: file}
+	if data, err := os.ReadFile(shared.JoinPath(topDir, moduleListFile)); err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if line != "" {
+				p.blueprintCnt++
+			}
+		}
+	}
+	return p
+}
+
+func (p *analysisProgress) report(message string) {
+	if p.file == "" {
+		return
+	}
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	if message == p.lastStage {
+		return
+	}
+	p.lastStage = message
+	if err := os.MkdirAll(filepath.Dir(p.file), 0777); err != nil {
+		return
+	}
+	f, err := os.OpenFile(p.file, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0666)
+	if err != nil {
+		return
+	}
+	_, _ = fmt.Fprintf(f, "stage\t%s\n", message)
+	_ = f.Close()
+}
+
+func (p *analysisProgress) eventStarted(event string) {
+	switch event {
+	case "list_modules":
+		p.report("Loading Android.bp file list...")
+	case "parse_bp":
+		p.report(fmt.Sprintf("Parsing %d Android.bp files...", p.blueprintCnt))
+	case "resolve_deps":
+		p.report("Resolving module dependencies and variants...")
+	case "restore_build_actions":
+		p.report("Restoring incremental analysis cache...")
+	case "prepare_build_actions":
+		p.report("Preparing build actions...")
+	case "generateModuleBuildActions":
+		p.report("Generating module build rules...")
+	case "generateParallelSingletonBuildActions", "generateSingletonBuildActions":
+		p.report("Generating global build rules...")
+	case "modules":
+		p.report("Writing module Ninja buckets...")
+	case "singletons":
+		p.report("Writing global Ninja rules...")
+	case "cache_build_actions":
+		p.report("Saving incremental analysis cache...")
+	case "cache_module_build_actions":
+		p.report("Caching module build actions...")
+	case "cache_ninja_statements":
+		p.report("Flushing module Ninja statement cache...")
+	}
+}
+
+func (p *analysisProgress) eventProgress(event string, completed, total int) {
+	if p.file == "" {
+		return
+	}
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	if err := os.MkdirAll(filepath.Dir(p.file), 0777); err != nil {
+		return
+	}
+	f, err := os.OpenFile(p.file, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0666)
+	if err != nil {
+		return
+	}
+	_, _ = fmt.Fprintf(f, "progress\t%s\t%d\t%d\n", event, completed, total)
+	_ = f.Close()
 }
 
 func newNameResolver(config android.Config) *android.NameResolver {
@@ -167,6 +267,25 @@ func writeNinjaHint(ctx *android.Context) error {
 		return fmt.Errorf("could not write ninja weight list file %s", err)
 	}
 	return nil
+}
+
+func writeMeowR8Modules(ctx *android.Context, path string) error {
+	if path == "" {
+		return nil
+	}
+	rules := map[string]struct{}{
+		"r8": {}, "r8RE": {}, "d8r8": {}, "d8r8RE": {},
+		"d8Incr8": {}, "d8Incr8RE": {},
+	}
+	modules := ctx.Context.GetModuleNamesWithRules(rules)
+	if err := os.MkdirAll(filepath.Dir(path), 0777); err != nil {
+		return err
+	}
+	data := []byte(strings.Join(modules, "\n"))
+	if len(data) > 0 {
+		data = append(data, '\n')
+	}
+	return pathtools.WriteFileIfChanged(path, data, 0666)
 }
 
 // Writes metrics to out/soong_build_metrics.pb. soong_ui will copy this file to $DIST_DIR/logs on a dist build.
@@ -288,6 +407,37 @@ func parseAvailableEnv() shared.EnvFileData {
 	return result
 }
 
+func configureAnalysisRuntime(availableEnv map[string]string) (int64, int) {
+	memoryLimit, _ := strconv.ParseInt(availableEnv["SOONG_ANALYSIS_MEMORY_LIMIT_BYTES"], 10, 64)
+	if memoryLimit > 0 {
+		debug.SetMemoryLimit(memoryLimit)
+	}
+	gcPercent, _ := strconv.Atoi(availableEnv["SOONG_ANALYSIS_GC_PERCENT"])
+	if gcPercent > 0 {
+		debug.SetGCPercent(gcPercent)
+	}
+	return memoryLimit, gcPercent
+}
+
+func analysisEnvPath() string {
+	return shared.JoinPath(topDir, analysisEnvFile)
+}
+
+// parseAnalysisEnv reads runtime-only analysis settings written by soong_ui.
+// The analyzer is not yet running, so reading it here applies the limits to
+// this invocation. The file is not a Ninja input, so changing it does not
+// force reanalysis.
+func parseAnalysisEnv() (shared.EnvFileData, bool) {
+	if analysisEnvFile == "" {
+		return shared.EnvFileData{}, false
+	}
+	result, err := shared.EnvFromFile(analysisEnvPath())
+	if err != nil {
+		return shared.EnvFileData{}, false
+	}
+	return result, true
+}
+
 func main() {
 	flag.Parse()
 
@@ -303,6 +453,11 @@ func main() {
 	android.InitSandbox(topDir)
 
 	availableEnv := parseAvailableEnv()
+	analysisEnv := availableEnv.Entries
+	if runtimeEnv, ok := parseAnalysisEnv(); ok {
+		analysisEnv = runtimeEnv.Entries
+	}
+	analysisMemoryLimit, _ := configureAnalysisRuntime(analysisEnv)
 
 	configuration, err := android.NewConfig(cmdlineArgs, availableEnv)
 	maybeQuit(err, "")
@@ -311,6 +466,21 @@ func main() {
 	}
 
 	ctx := newContext(configuration)
+	progress := newAnalysisProgress(statusFile, cmdlineArgs.ModuleListFile)
+	if hookContext, ok := any(ctx).(analysisEventHookContext); ok {
+		hookContext.SetEventStartedHook(progress.eventStarted)
+		hookContext.SetEventProgressHook(progress.eventProgress)
+	}
+	// Presentation-only: never dependency-track the transient TUI socket or
+	// enable per-module counters for ordinary/noninteractive builds. soong_ui
+	// turns the socket into a stable marker so the environment file does not
+	// change on every run.
+	if availableEnv.Entries["MEOW_MODULE_PROGRESS"] != "" && statusFile != "" {
+		ctx.SetModuleProgressHook(func(completed, total int) {
+			progress.eventProgress("module_build_actions", completed, total)
+		})
+	}
+	progress.report("Initializing Android.bp analysis...")
 	android.StartBackgroundMetrics(configuration)
 
 	var configCache *ConfigCache
@@ -343,8 +513,15 @@ func main() {
 		cipdOnly = true
 	}
 
+	if analysisMemoryLimit > 0 {
+		progress.report(fmt.Sprintf("Analyzing Android.bp files (memory limit %.1f GiB)...",
+			float64(analysisMemoryLimit)/(1024*1024*1024)))
+	} else {
+		progress.report("Analyzing Android.bp files...")
+	}
 	ctx.Register(cipdOnly)
 	finalOutputFile, ninjaDeps := runSoongOnlyBuild(ctx)
+	maybeQuit(writeMeowR8Modules(ctx, availableEnv.Entries["MEOW_R8_MODULES_FILE"]), "write meow R8 module list")
 
 	ninjaDeps = append(ninjaDeps, configuration.ProductVariablesFileName)
 	if shared.IsDebugging() {

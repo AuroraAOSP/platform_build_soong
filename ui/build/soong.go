@@ -15,8 +15,10 @@
 package build
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -25,6 +27,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -46,6 +49,10 @@ import (
 
 const (
 	availableEnvFile = "soong.environment.available"
+	// analysisEnvFile holds runtime-only analysis settings next to the available
+	// environment file. It is deliberately not part of the environment
+	// fingerprint, so tuning analysis memory does not force a reanalysis.
+	analysisEnvFile = "soong.analysis.environment"
 
 	soongBuildTag      = "build"
 	jsonModuleGraphTag = "modulegraph"
@@ -57,6 +64,14 @@ const (
 	// executed during bootstrap before the primary builder has had a chance to update the path.
 	bootstrapEpoch = 1
 )
+
+func soongAnalysisStatusFile(config Config) string {
+	statusFile := filepath.Join(config.SoongOutDir(), ".analysis_status")
+	if absStatusFile, err := filepath.Abs(statusFile); err == nil {
+		return absStatusFile
+	}
+	return statusFile
+}
 
 var (
 	// Used during parallel update of symlinks in out directory to reflect new
@@ -186,6 +201,29 @@ func makeEnvFileData(envVars map[string]string, usedEnvVarFiles []string) (share
 	}
 
 	return contents, nil
+}
+
+// writeAnalysisEnvironmentFile stores runtime-only analysis settings in a file
+// that is not part of the Soong environment fingerprint. The analyzer reads it
+// at startup, so changing the memory budget or GC target takes effect on the
+// next analysis without invalidating build.ninja or re-running source globs.
+func writeAnalysisEnvironmentFile(config Config, envVars map[string]string) error {
+	entries := make(map[string]string)
+	for _, key := range []string{"SOONG_ANALYSIS_MEMORY_LIMIT_BYTES", "SOONG_ANALYSIS_GC_PERCENT"} {
+		if value, ok := envVars[key]; ok {
+			entries[key] = value
+		}
+	}
+	contents := shared.EnvFileData{Entries: entries}
+	data, err := contents.JSON()
+	if err != nil {
+		return err
+	}
+	return pathtools.WriteFileIfChanged(analysisEnvironmentFile(config), data, 0644)
+}
+
+func analysisEnvironmentFile(config Config) string {
+	return filepath.Join(config.SoongOutDir(), analysisEnvFile)
 }
 
 // This uses Android.bp files and various tools to generate <builddir>/build.ninja.
@@ -346,6 +384,7 @@ func (pb PrimaryBuilderFactory) primaryBuilderInvocation(config Config) bootstra
 	availableEnvFile := pb.config.AvailableEnvFile()
 	allArgs = append(allArgs, commonArgs...)
 	allArgs = append(allArgs, "--available_env", availableEnvFile)
+	allArgs = append(allArgs, "--analysis_env", analysisEnvironmentFile(pb.config))
 	if profileCpu := os.Getenv("SOONG_PROFILE_CPU"); profileCpu != "" {
 		allArgs = append(allArgs, "--cpuprofile", profileCpu+"."+pb.name)
 	}
@@ -435,6 +474,76 @@ func bootstrapEpochCleanup(ctx Context, config Config) {
 	}
 }
 
+const (
+	traditionalSoongNinjaMode = "traditional-v1"
+	meowSoongNinjaMode        = "meow-sharded-v1"
+)
+
+func soongNinjaGenerationMode(config Config) string {
+	if config.MeowDynamicGlobs() {
+		if config.UseMeowNinjaShards() {
+			return meowSoongNinjaMode + "-source-sets-v1"
+		}
+		return traditionalSoongNinjaMode + "-source-sets-v1"
+	}
+	if config.UseMeowNinjaShards() {
+		return meowSoongNinjaMode
+	}
+	return traditionalSoongNinjaMode
+}
+
+func prepareSoongNinjaGenerationMode(config Config) error {
+	return prepareSoongNinjaGenerationModeFor(config.SoongNinjaFile(), soongNinjaGenerationMode(config))
+}
+
+func prepareSoongNinjaGenerationModeFor(ninjaFile, mode string) error {
+	modeFile := ninjaFile + ".generation_mode"
+	data, err := os.ReadFile(modeFile)
+	if err == nil && strings.TrimSpace(string(data)) == mode {
+		return nil
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return removeSoongNinjaOutputs(ninjaFile)
+}
+
+func recordSoongNinjaGenerationMode(config Config) error {
+	return recordSoongNinjaGenerationModeFor(config.SoongNinjaFile(), soongNinjaGenerationMode(config))
+}
+
+func recordSoongNinjaGenerationModeFor(ninjaFile, mode string) error {
+	modeFile := ninjaFile + ".generation_mode"
+	return os.WriteFile(modeFile, []byte(mode+"\n"), 0666)
+}
+
+func removeSoongNinjaOutputs(ninjaFile string) error {
+	files := []string{
+		ninjaFile,
+		ninjaFile + ".globs",
+		ninjaFile + ".globs_time",
+		ninjaFile + ".glob_results",
+	}
+	files = append(files, blueprint.GetNinjaShardFiles(ninjaFile)...)
+	for _, file := range files {
+		if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("remove stale Soong Ninja output %q: %w", file, err)
+		}
+	}
+	return nil
+}
+
+func soongAnalysisArgs(config Config) []string {
+	var args []string
+	if config.UseMeowNinjaShards() {
+		args = append(args, "--meow-ninja-shards")
+	}
+	if config.incrementalBuildActions {
+		args = append(args, "--incremental-build-actions")
+	}
+	return args
+}
+
 func bootstrapBlueprint(ctx Context, config Config) {
 	e := ctx.BeginTrace(metrics.RunSoong, "blueprint bootstrap")
 	defer e.End()
@@ -450,19 +559,22 @@ func bootstrapBlueprint(ctx Context, config Config) {
 
 	// Clean up some files for incremental builds across incompatible changes.
 	bootstrapEpochCleanup(ctx, config)
+	if err := prepareSoongNinjaGenerationMode(config); err != nil {
+		ctx.Fatalf("failed to prepare Soong Ninja generation mode: %s", err)
+	}
 
 	baseArgs := []string{"--soong_variables", config.SoongVarsFile()}
 
 	mainSoongBuildExtraArgs := append(baseArgs, "-o", config.SoongNinjaFile())
+	analysisStatusFile := soongAnalysisStatusFile(config)
+	mainSoongBuildExtraArgs = append(mainSoongBuildExtraArgs, "--status-file", analysisStatusFile)
 	if config.EmptyNinjaFile() {
 		mainSoongBuildExtraArgs = append(mainSoongBuildExtraArgs, "--empty-ninja-file")
 	}
 	if config.buildFromSourceStub {
 		mainSoongBuildExtraArgs = append(mainSoongBuildExtraArgs, "--build-from-source-stub")
 	}
-	if config.incrementalBuildActions {
-		mainSoongBuildExtraArgs = append(mainSoongBuildExtraArgs, "--incremental-build-actions")
-	}
+	mainSoongBuildExtraArgs = append(mainSoongBuildExtraArgs, soongAnalysisArgs(config)...)
 	if len(config.partialAnalysisTargets) > 0 {
 		mainSoongBuildExtraArgs = append(mainSoongBuildExtraArgs, fmt.Sprintf("%s=\"%s\"", "--partial-analysis-targets", config.partialAnalysisTargets))
 	} else if config.partialAnalysisTargetsFromFile != "" {
@@ -724,6 +836,13 @@ func runSoong(ctx Context, config Config, enforceNoSoongOutput bool) {
 		soongBuildEnv.Set("ALLOW_MISSING_DEPENDENCIES", "true")
 	}
 
+	// The meow status socket path changes on every run. Pass a stable marker
+	// instead so soong_build can enable per-module progress without making
+	// the environment file change each build.
+	if socket, ok := config.Environment().Get("MEOW_STATUS_SOCKET"); ok && socket != "" {
+		soongBuildEnv.Set("MEOW_MODULE_PROGRESS", "true")
+	}
+
 	func() {
 		e := ctx.BeginTrace(metrics.RunSoong, "environment check")
 		defer e.End()
@@ -733,6 +852,9 @@ func runSoong(ctx Context, config Config, enforceNoSoongOutput bool) {
 		if err != nil {
 			ctx.Fatalf("failed to write environment file %s: %s", envFile, err)
 		}
+		if err := writeAnalysisEnvironmentFile(config, soongBuildEnv.AsMap()); err != nil {
+			ctx.Fatalf("failed to write analysis environment file: %s", err)
+		}
 	}()
 
 	ninja := func(targets ...string) {
@@ -740,7 +862,16 @@ func runSoong(ctx Context, config Config, enforceNoSoongOutput bool) {
 		defer e.End()
 
 		fifo := filepath.Join(config.OutDir(), ".ninja_fifo")
-		nr := status.NewNinjaReader(ctx, ctx.Status.StartTool(), fifo, ctx.SigNumFunc)
+		statusSocket, _ := config.Environment().Get("MEOW_STATUS_SOCKET")
+		ninjaStatus := newMeowStatusForwarder(ctx.Status.StartTool(), statusSocket, "graph")
+		if forwarder, ok := ninjaStatus.(*meowStatusForwarder); ok {
+			defer forwarder.Close()
+		}
+		// Suppress the coarse primary action before it reaches the TUI too.
+		bootstrapStatus := newSoongBootstrapStatus(ninjaStatus, config.SoongNinjaFile())
+		nr := status.NewNinjaReader(ctx, bootstrapStatus, fifo, ctx.SigNumFunc)
+		stopAnalysisStatus := monitorSoongAnalysisStatus(ctx, soongAnalysisStatusFile(config), statusSocket)
+		defer stopAnalysisStatus()
 		defer ctx.RecordBuildActionMetrics()
 		func() {
 			defer nr.Close()
@@ -965,6 +1096,9 @@ func runSoong(ctx Context, config Config, enforceNoSoongOutput bool) {
 	beforeSoongTimestamp := time.Now()
 
 	ninja(targets...)
+	if err := recordSoongNinjaGenerationMode(config); err != nil {
+		ctx.Fatalf("failed to record Soong Ninja generation mode: %s", err)
+	}
 
 	loadSoongBuildMetrics(ctx, config, beforeSoongTimestamp)
 
@@ -1123,5 +1257,246 @@ func loadSoongBuildMetrics(ctx Context, config Config, oldTimestamp time.Time) {
 			}
 			ctx.Tracer.CountersAtTime(group.GetName(), getThreadID(), timestamp, counters)
 		}
+	}
+}
+
+// soongBootstrapStatus replaces the single primary soong_build Ninja edge with
+// the detailed analysis actions reported through monitorSoongAnalysisStatus.
+// Other bootstrap edges, such as rebuilding soong_build itself, remain visible.
+type soongBootstrapStatus struct {
+	status.ToolStatus
+	soongNinjaFile string
+	totalActions   int
+	suppressed     map[*status.Action]bool
+	mutex          sync.Mutex
+}
+
+func newSoongBootstrapStatus(tool status.ToolStatus, soongNinjaFile string) *soongBootstrapStatus {
+	return &soongBootstrapStatus{
+		ToolStatus:     tool,
+		soongNinjaFile: soongNinjaFile,
+		suppressed:     make(map[*status.Action]bool),
+	}
+}
+
+func (s *soongBootstrapStatus) SetTotalActions(total int) {
+	s.mutex.Lock()
+	s.totalActions = total
+	suppressed := len(s.suppressed)
+	s.mutex.Unlock()
+	s.ToolStatus.SetTotalActions(max(0, total-suppressed))
+}
+
+func (s *soongBootstrapStatus) StartAction(action *status.Action) {
+	if slices.Contains(action.Outputs, s.soongNinjaFile) {
+		s.mutex.Lock()
+		s.suppressed[action] = true
+		total := s.totalActions
+		suppressed := len(s.suppressed)
+		s.mutex.Unlock()
+		s.ToolStatus.SetTotalActions(max(0, total-suppressed))
+		return
+	}
+	s.ToolStatus.StartAction(action)
+}
+
+func (s *soongBootstrapStatus) FinishAction(result status.ActionResult) {
+	s.mutex.Lock()
+	suppressed := s.suppressed[result.Action]
+	if suppressed {
+		delete(s.suppressed, result.Action)
+	}
+	s.mutex.Unlock()
+	if !suppressed {
+		s.ToolStatus.FinishAction(result)
+		return
+	}
+	if result.Error != nil {
+		// Restore failed actions so their command output remains visible.
+		s.ToolStatus.StartAction(result.Action)
+		s.ToolStatus.FinishAction(result)
+	}
+}
+
+func monitorSoongAnalysisStatus(ctx Context, statusFile, statusSocket string) func() {
+	_ = os.Remove(statusFile)
+	interactive := newMeowAnalysisForwarder(statusSocket)
+	tool := ctx.Status.StartTool()
+	tool.SetTotalActions(11)
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	var currentAction *status.Action
+	processedBytes := 0
+	bucketTotal := 0
+	bucketCompleted := 0
+	bucketActions := make(map[int]*status.Action)
+	analysisCompleted, analysisTotal := 0, 11
+	finishAction := func(action *status.Action) {
+		tool.FinishAction(status.ActionResult{Action: action})
+		analysisCompleted++
+	}
+	sendSummary := func() {
+		if interactive != nil {
+			interactive.send(meowStatusEvent{Type: "analysis_summary", Completed: analysisCompleted, Total: analysisTotal})
+		}
+	}
+	startAction := func(message string) {
+		if currentAction != nil {
+			finishAction(currentAction)
+		}
+		currentAction = &status.Action{
+			Description: message,
+			Outputs:     []string{statusFile},
+		}
+		tool.StartAction(currentAction)
+	}
+	processLine := func(line string) {
+		fields := strings.Split(line, "\t")
+		if len(fields) == 2 && fields[0] == "stage" {
+			if currentAction != nil {
+				finishAction(currentAction)
+				currentAction = nil
+			}
+			for bucket, action := range bucketActions {
+				finishAction(action)
+				delete(bucketActions, bucket)
+			}
+			if interactive != nil {
+				kind := "analysis_stage"
+				if fields[1] == "Android.bp analysis complete" {
+					kind = "analysis_end"
+				}
+				interactive.send(meowStatusEvent{Type: kind, Description: fields[1], StartedUnixNano: time.Now().UnixNano(), Completed: analysisCompleted, Total: analysisTotal})
+			}
+			if fields[1] == "Writing module Ninja buckets..." {
+				return
+			}
+			if fields[1] != "Android.bp analysis complete" {
+				startAction(fields[1])
+			}
+			return
+		}
+		if len(fields) != 4 || fields[0] != "progress" {
+			return
+		}
+		value, valueErr := strconv.Atoi(fields[2])
+		total, totalErr := strconv.Atoi(fields[3])
+		if valueErr != nil || totalErr != nil || value < 0 || total < 0 {
+			return
+		}
+		switch fields[1] {
+		case "module_build_actions":
+			if interactive != nil && value <= total {
+				interactive.send(meowStatusEvent{Type: "analysis_progress", Completed: value, Total: total})
+			}
+		case "ninja_buckets":
+			if value != 0 {
+				return
+			}
+			bucketTotal = total
+			bucketCompleted = 0
+			if interactive != nil {
+				interactive.send(meowStatusEvent{Type: "analysis_progress", Total: total})
+			}
+			if currentAction != nil {
+				finishAction(currentAction)
+				currentAction = nil
+			}
+			if total == 0 {
+				analysisTotal = 11
+				tool.SetTotalActions(11)
+				startAction("No module Ninja buckets need updating")
+			} else {
+				// Replace the generic bucket-writing stage with one action for
+				// every dirty bucket. Up to eight run concurrently.
+				analysisTotal = 10 + total
+				tool.SetTotalActions(analysisTotal)
+			}
+			sendSummary()
+		case "ninja_bucket_start":
+			if total != bucketTotal || total == 0 || value == 0 || value > total {
+				return
+			}
+			if _, exists := bucketActions[value]; exists {
+				return
+			}
+			action := &status.Action{
+				Description: fmt.Sprintf("Writing module Ninja bucket %d/%d...", value, total),
+				Outputs:     []string{statusFile},
+			}
+			bucketActions[value] = action
+			tool.StartAction(action)
+		case "ninja_bucket_finish":
+			if total != bucketTotal {
+				return
+			}
+			if action, exists := bucketActions[value]; exists {
+				finishAction(action)
+				delete(bucketActions, value)
+				bucketCompleted++
+				sendSummary()
+				if interactive != nil {
+					interactive.send(meowStatusEvent{Type: "analysis_progress", Completed: bucketCompleted, Total: total})
+				}
+			}
+		}
+	}
+	readStatus := func() {
+		file, err := os.Open(statusFile)
+		if err != nil {
+			return
+		}
+		defer file.Close()
+		if _, err := file.Seek(int64(processedBytes), io.SeekStart); err != nil {
+			return
+		}
+		newData, err := io.ReadAll(file)
+		if err != nil {
+			return
+		}
+		lastNewline := bytes.LastIndexByte(newData, '\n')
+		if lastNewline < 0 {
+			return
+		}
+		for _, line := range strings.Split(string(newData[:lastNewline]), "\n") {
+			if line != "" {
+				processLine(line)
+			}
+		}
+		processedBytes += lastNewline + 1
+	}
+
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				readStatus()
+			case <-done:
+				readStatus()
+				return
+			}
+		}
+	}()
+
+	return func() {
+		close(done)
+		wg.Wait()
+		if currentAction != nil {
+			tool.FinishAction(status.ActionResult{Action: currentAction})
+		}
+		for _, action := range bucketActions {
+			tool.FinishAction(status.ActionResult{Action: action})
+		}
+		tool.Finish()
+		if interactive != nil {
+			interactive.send(meowStatusEvent{Type: "analysis_end"})
+			interactive.Close()
+		}
+		_ = os.Remove(statusFile)
 	}
 }

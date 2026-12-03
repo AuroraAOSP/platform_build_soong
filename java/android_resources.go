@@ -76,11 +76,31 @@ func isPathEnclosed(path string, limit string) bool {
 //	escape this directory boundary. Pass "" to bypass this check (e.g. for overlays
 //	that point to shared resources).
 func androidResourceGlobInternal(ctx android.EarlyModuleContext, dir android.Path, globOutside bool, enclosureRoot string, visited map[string]bool) android.Paths {
+	pattern := filepath.Join(dir.String(), "**/*")
 	var rawFiles android.Paths
-	if globOutside {
-		rawFiles = ctx.GlobFilesOutsideModuleDir(pathtools.GlobArgs{Pattern: filepath.Join(dir.String(), "**/*"), Excludes: androidResourceIgnoreFilenames})
-	} else {
-		rawFiles = ctx.GlobFiles(pathtools.GlobArgs{Pattern: filepath.Join(dir.String(), "**/*"), Excludes: androidResourceIgnoreFilenames})
+	if !globOutside && android.MeowSourceGlobsEnabled(ctx.Config()) {
+		if globber, ok := ctx.(interface {
+			GlobWithDepsForMeowAapt(string, []string) ([]string, error)
+		}); ok {
+			files, err := globber.GlobWithDepsForMeowAapt(pattern, androidResourceIgnoreFilenames)
+			if err != nil {
+				ctx.ModuleErrorf("failed to glob resource path %q: %s", pattern, err.Error())
+			} else {
+				rawFiles = make(android.Paths, 0, len(files))
+				for _, file := range files {
+					if !strings.HasSuffix(file, "/") {
+						rawFiles = append(rawFiles, android.PathForSource(ctx, file))
+					}
+				}
+			}
+		}
+	}
+	if rawFiles == nil {
+		if globOutside {
+			rawFiles = ctx.GlobFilesOutsideModuleDir(pathtools.GlobArgs{Pattern: pattern, Excludes: androidResourceIgnoreFilenames})
+		} else {
+			rawFiles = ctx.GlobFiles(pathtools.GlobArgs{Pattern: pattern, Excludes: androidResourceIgnoreFilenames})
+		}
 	}
 	files := make(android.Paths, 0, len(rawFiles))
 	for _, f := range rawFiles {

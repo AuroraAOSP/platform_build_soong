@@ -448,7 +448,7 @@ func (j *Javadoc) collectDeps(ctx android.ModuleContext) deps {
 	})
 	// do not pass exclude_srcs directly when expanding srcFiles since exclude_srcs
 	// may contain filegroup or genrule.
-	srcFiles := android.PathsForModuleSrcExcludes(ctx, j.properties.Srcs.GetOrDefault(ctx, nil), j.properties.Exclude_srcs.GetOrDefault(ctx, nil))
+	srcFiles := android.PathsForModuleSrcExcludesForMeowSource(ctx, j.properties.Srcs.GetOrDefault(ctx, nil), j.properties.Exclude_srcs.GetOrDefault(ctx, nil))
 	j.implicits = append(j.implicits, srcFiles...)
 
 	// Module can depend on a java_aconfig_library module using the ":module_name{.tag}" syntax.

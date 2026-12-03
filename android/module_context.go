@@ -16,6 +16,7 @@ package android
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"path/filepath"
 	"slices"
@@ -86,7 +87,11 @@ type BuildParams struct {
 	// targets are specified on Ninja's command line.
 	Default bool
 	// Args is a key value mapping for replacements of variables within the Rule
-	Args map[string]string
+	Args      map[string]string
+	Variables map[string]string
+	// MeowResourceInputs allows Meow's executor to populate this edge's raw
+	// resource inputs.
+	MeowResourceInputs bool
 	// PhonyOutput marks this build as `phony_output = true`
 	PhonyOutput bool
 }
@@ -455,6 +460,7 @@ func convertBuildParams(params BuildParams) blueprint.BuildParams {
 		OrderOnly:       params.OrderOnly.Strings(),
 		Validations:     params.Validations.Strings(),
 		Args:            params.Args,
+		Variables:       params.Variables,
 		Default:         params.Default,
 		PhonyOutput:     params.PhonyOutput,
 	}
@@ -529,6 +535,40 @@ func (m *moduleContext) Rule(pctx PackageContext, name string, params blueprint.
 }
 
 func (m *moduleContext) Build(pctx PackageContext, params BuildParams) {
+	binding, inputs := m.meowSourceGlobBinding(params.Inputs)
+	if params.MeowResourceInputs {
+		binding, inputs = m.meowResourceGlobBinding(params.Inputs, false)
+	}
+	if binding != "" {
+		params.Variables = maps.Clone(params.Variables)
+		if params.Variables == nil {
+			params.Variables = make(map[string]string)
+		}
+		params.Variables["runa_source_globs"] = binding
+		params.Inputs = inputs
+	}
+	if binding := m.meowSourceObjectBinding(params.Inputs); binding != "" {
+		params.Variables = maps.Clone(params.Variables)
+		if params.Variables == nil {
+			params.Variables = make(map[string]string)
+		}
+		params.Variables["runa_dynamic_cpp"] = binding
+	}
+	aaptInputs := append(CopyOfPaths(params.Inputs), params.Implicits...)
+	if binding := m.meowAaptBinding(aaptInputs, true); binding != "" {
+		params.Variables = maps.Clone(params.Variables)
+		if params.Variables == nil {
+			params.Variables = make(map[string]string)
+		}
+		params.Variables["runa_dynamic_aapt_inputs"] = binding
+	}
+	if binding := m.meowAaptBinding(aaptInputs, false); binding != "" {
+		params.Variables = maps.Clone(params.Variables)
+		if params.Variables == nil {
+			params.Variables = make(map[string]string)
+		}
+		params.Variables["runa_dynamic_aapt_compile"] = binding
+	}
 	if params.Description != "" {
 		params.Description = "${moduleDesc}" + params.Description + "${moduleDescSuffix}"
 	}

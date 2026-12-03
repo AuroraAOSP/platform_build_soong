@@ -509,6 +509,21 @@ func runMakeProductConfig(ctx Context, config Config) {
 	ctx.Metrics.SetSoongOnly(config.soongOnlyRequested)
 	ctx.Metrics.SetSisoRacing(config.EnableSisoRacing())
 
+	// Reuse the product configuration already queried above for Meow's header.
+	if socket, _ := env.Get("MEOW_STATUS_SOCKET"); socket != "" {
+		if stream := newMeowAnalysisForwarder(socket); stream != nil {
+			header := map[string]string{"soong_only": strconv.FormatBool(config.soongOnlyRequested)}
+			for _, key := range []string{"PLATFORM_VERSION", "UWU_VERSION", "TARGET_PRODUCT", "TARGET_RELEASE", "TARGET_BUILD_VARIANT", "TARGET_ARCH"} {
+				header[key] = makeVars[key]
+			}
+			if header["TARGET_RELEASE"] == "" {
+				header["TARGET_RELEASE"], _ = env.Get("TARGET_RELEASE")
+			}
+			stream.send(meowStatusEvent{Type: "build_config", BuildConfig: header, Targets: config.Arguments()})
+			_ = stream.connection.Close()
+		}
+	}
+
 	// Enable incremental analysis by default if requested by the build flag, unless it
 	// was set explicitly by the environment configuration.
 	if !config.incrementalBuildActionsExplicitlySet && makeVars["RELEASE_SOONG_INCREMENTAL_ANALYSIS"] == "true" {

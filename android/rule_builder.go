@@ -1016,6 +1016,20 @@ func (r *RuleBuilder) Build(name string, desc string) {
 		rspFileInputs = append(rspFileInputs, rspFiles[0].paths...)
 
 		for _, rspFile := range rspFiles[1:] {
+			if rspFile.meowResources && r.ctx.Config().IsEnvTrue("MEOW_DYNAMIC_GLOBS") {
+				// Let Ninja write this list from its actual inputs. Sbox already
+				// reads the rspfile to copy the resources; the main rule needs
+				// only the list as a normal dependency.
+				r.ctx.Build(r.pctx, BuildParams{
+					Rule:               ruleBuilderCopyRspFile,
+					Description:        "resource response file",
+					Inputs:             rspFile.paths,
+					Output:             rspFile.file,
+					MeowResourceInputs: true,
+				})
+				inputs = append(inputs, rspFile.file)
+				continue
+			}
 			// Any additional rsp files need an extra rule to write the file.
 			WriteRspFileRule(r.ctx, rspFile.file, rspFile.paths)
 			// The main rule needs to depend on the inputs listed in the extra rsp file.
@@ -1145,8 +1159,9 @@ type RuleBuilderCommand struct {
 }
 
 type rspFileAndPaths struct {
-	file  WritablePath
-	paths Paths
+	file          WritablePath
+	paths         Paths
+	meowResources bool
 }
 
 func checkPathNotNil(path Path) {
@@ -1823,7 +1838,7 @@ func (c *RuleBuilderCommand) FlagWithRspFileInputList(flag string, rspFile Writa
 		paths = Paths{}
 	}
 
-	c.rspFiles = append(c.rspFiles, rspFileAndPaths{rspFile, paths})
+	c.rspFiles = append(c.rspFiles, rspFileAndPaths{file: rspFile, paths: paths})
 
 	if c.rule.sbox {
 		if _, isRel, _ := maybeRelErr(c.rule.outDir.String(), rspFile.String()); isRel {
@@ -1833,6 +1848,14 @@ func (c *RuleBuilderCommand) FlagWithRspFileInputList(flag string, rspFile Writa
 	}
 
 	c.FlagWithArg(flag, c.PathForInput(rspFile))
+	return c
+}
+
+// FlagWithRspFileInputListForMeowResources adds a resource input list that can
+// be evaluated at build time instead of being written by Soong.
+func (c *RuleBuilderCommand) FlagWithRspFileInputListForMeowResources(flag string, rspFile WritablePath, paths Paths) *RuleBuilderCommand {
+	c.FlagWithRspFileInputList(flag, rspFile, paths)
+	c.rspFiles[len(c.rspFiles)-1].meowResources = true
 	return c
 }
 
@@ -1917,6 +1940,12 @@ func (b builderContextForTests) CreateNinjaPhonyOnce(args CNPOArgs) Path {
 func (builderContextForTests) otherModuleProvider(m ModuleOrProxy, provider blueprint.AnyProviderKey) (any, bool) {
 	return nil, false
 }
+
+var ruleBuilderCopyRspFile = pctx.AndroidStaticRule("ruleBuilderCopyRspFile", blueprint.RuleParams{
+	Command2:       blueprint.NewCommand(Cp, ` $out.rsp $out`),
+	Rspfile:        "$out.rsp",
+	RspfileContent: "$in",
+})
 
 func WriteRspFileRule(ctx BuilderContext, rspFile WritablePath, paths Paths) {
 	buf := &strings.Builder{}

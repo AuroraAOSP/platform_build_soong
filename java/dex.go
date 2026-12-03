@@ -358,6 +358,7 @@ var d8IncR8Clean = pctx.AndroidStaticRule("d8Incr8-partialcompileclean",
 )
 
 var d8IncR8 = pctx.AndroidStaticRule("d8Incr8", blueprint.RuleParams{
+	Pool: android.MeowR8Pool,
 	Command: `mkdir -p "$outDir" "$outDir/packages" && ` +
 		`rm -rf "$outDict" "$outConfig" "${outUsageDir}" "${outDepfile}" && ` +
 		`mkdir -p $$(dirname ${outUsage}) && ` +
@@ -440,6 +441,7 @@ var d8r8Clean = pctx.AndroidStaticRule("d8r8-partialcompileclean",
 )
 
 var d8r8 = pctx.AndroidStaticRule("d8r8", blueprint.RuleParams{
+	Pool: android.MeowR8Pool,
 	Command: `rm -rf "$outDir" && mkdir -p "$outDir" && ` +
 		`rm -f "$outDict" && rm -f "$outConfig" && rm -rf "${outUsageDir}" && ` +
 		`mkdir -p $$(dirname ${outUsage}) && ` +
@@ -478,6 +480,7 @@ var d8r8 = pctx.AndroidStaticRule("d8r8", blueprint.RuleParams{
 
 var r8 = pctx.AndroidStaticRule("r8",
 	blueprint.RuleParams{
+		Pool: android.MeowR8Pool,
 		Command: `rm -rf "$outDir" && mkdir -p "$outDir" && ` +
 			`rm -f "$outDict" && rm -f "$outConfig" && rm -rf "${outUsageDir}" && ` +
 			`mkdir -p $$(dirname ${outUsage}) && ` +

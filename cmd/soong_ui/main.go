@@ -90,12 +90,46 @@ var commands = []command{
 		stdio:        customStdio,
 		run:          dumpVars,
 	}, {
+		flag:        "--meow-prepare-mode",
+		description: "prepare a reusable meow build graph without running Ninja",
+		config:      meowPrepareConfig,
+		stdio:       stdio,
+		run:         runMeowPrepare,
+	}, {
+		flag:        "--meow-ninja-mode",
+		description: "run Ninja against a graph prepared by meow",
+		config:      meowNinjaConfig,
+		stdio:       stdio,
+		run:         runMake,
+	}, {
 		flag:        "--build-mode",
 		description: "build modules based on the specified build action",
 		config:      buildActionConfig,
 		stdio:       stdio,
 		run:         runMake,
 	},
+}
+
+func meowPrepareConfig(ctx build.Context, args ...string) build.Config {
+	config := build.NewConfig(ctx, args...)
+	config.SetMeowPrepareMode()
+	return config
+}
+
+func meowNinjaConfig(ctx build.Context, args ...string) build.Config {
+	config := build.NewConfig(ctx, args...)
+	config.SetMeowNinjaMode()
+	if err := build.LoadMeowState(config); err != nil {
+		ctx.Fatalf("Failed to load meow state: %v", err)
+	}
+	return config
+}
+
+func runMeowPrepare(ctx build.Context, config build.Config, args []string) {
+	build.Build(ctx, config)
+	if err := build.WriteMeowState(config, args); err != nil {
+		ctx.Fatalf("Failed to write meow state: %v", err)
+	}
 }
 
 // indexList returns the index of first found s. -1 is return if s is not

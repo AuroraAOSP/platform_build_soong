@@ -41,6 +41,7 @@ var (
 			CommandDeps:    []string{"$rustcCmd", "${RustcLinkerCmd}", "${config.ClangCmd}", "${config.LlvmDlltool}", "${config.LlvmAr}", "${DepfileVerifier}", "${RustcWrapper}", "${SoongEnvCmd}"},
 			Rspfile:        "${out}.clang.rsp",
 			RspfileContent: "${crtBegin} ${earlyLinkFlags} ${linkFlags} ${crtEnd}",
+			Pool:           android.MeowRustPool,
 			Remote:         blueprint.RemoteEnabled,
 			// Some rust actions were OOM'ing on the standard builders, use java16 for the increased memory
 			// moreso than the cores. However on eng builds with codegen-units=16 the cores also help.

@@ -2324,6 +2324,13 @@ func (m *ModuleBase) GenerateBuildActions(blueprintCtx blueprint.ModuleContext) 
 		variables:         make(map[string]string),
 		phonies:           make(map[string]Paths),
 	}
+	defer func() {
+		if !ctx.Failed() {
+			if err := ctx.finalizeMeowSourceGlobs(); err != nil {
+				ctx.ModuleErrorf("finalize dynamic source globs: %s", err)
+			}
+		}
+	}()
 
 	moduleInfoJSON := ctx.ModuleInfoJSON()
 	moduleInfoJSON.Class = []string{"ETC"}
