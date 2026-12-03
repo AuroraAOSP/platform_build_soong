@@ -18,6 +18,10 @@ package {
 
 bootstrap_go_package {
     name: "soong-kernel",
+    visibility: [
+        "//build/soong:__subpackages__",
+        "//vendor:__subpackages__",
+    ],
     pkgPath: "android/soong/kernel",
     deps: [
         "blueprint",

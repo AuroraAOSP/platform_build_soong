@@ -102,6 +102,12 @@ type PrebuiltKernelModulesProperties struct {
 		// List of extra kernel modules to add to the load file.
 		Extra_loads []string
 
+		// Additional load files to install from the zip.
+		Additional_load_files []common.AdditionalLoadFile
+
+		// Optional file in the zip listing modules to install.
+		Install_file *string
+
 		// The name of the blocklist file inside of the zip file.
 		Blocklist_file *string
 
@@ -111,6 +117,9 @@ type PrebuiltKernelModulesProperties struct {
 		Srcs_16k_cfg_file *string
 	}
 }
+
+// AdditionalLoadFile is exposed for vendor kernel build plugins.
+type AdditionalLoadFile = common.AdditionalLoadFile
 
 func (p *PrebuiltKernelModulesProperties) resolve(ctx android.ModuleContext, command *android.RuleBuilderCommand) common.PrebuiltKernelModulesPropertiesJSON {
 	var systemDep *string
@@ -152,11 +161,13 @@ func (p *PrebuiltKernelModulesProperties) resolve(ctx android.ModuleContext, com
 		Installable:           p.Installable,
 		Strip_debug_symbols:   p.Strip_debug_symbols,
 		Zip: common.ZipProperties{
-			Src:               zip,
-			Load_file:         p.Zip.Load_file,
-			Extra_loads:       p.Zip.Extra_loads,
-			Blocklist_file:    p.Zip.Blocklist_file,
-			Srcs_16k_cfg_file: p.Zip.Srcs_16k_cfg_file,
+			Src:                   zip,
+			Load_file:             p.Zip.Load_file,
+			Extra_loads:           p.Zip.Extra_loads,
+			Additional_load_files: p.Zip.Additional_load_files,
+			Install_file:          p.Zip.Install_file,
+			Blocklist_file:        p.Zip.Blocklist_file,
+			Srcs_16k_cfg_file:     p.Zip.Srcs_16k_cfg_file,
 		},
 	}
 }
