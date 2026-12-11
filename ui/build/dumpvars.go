@@ -182,6 +182,7 @@ func dumpMakeVars(ctx Context, config Config, goals, vars []string, tmpDir strin
 var BannerVars = []string{
 	"PLATFORM_VERSION_CODENAME",
 	"PLATFORM_VERSION",
+	"AURORA_VERSION",
 	"UWU_VERSION",
 	"PRODUCT_SOURCE_ROOT_DIRS",
 	"TARGET_PRODUCT",
@@ -245,21 +246,24 @@ func newBannerStyle(color, trueColor bool) bannerStyle {
 	}
 	if trueColor {
 		style.brand = []string{
-			"\033[38;2;141;227;253m",
-			"\033[38;2;146;216;252m",
-			"\033[38;2;151;206;251m",
-			"\033[38;2;155;195;251m",
-			"\033[38;2;166;203;252m",
-			"\033[38;2;177;211;252m",
-			"\033[38;2;188;219;253m",
+			"\033[38;2;71;255;140m",
+			"\033[38;2;66;255;164m",
+			"\033[38;2;61;255;189m",
+			"\033[38;2;78;244;214m",
+			"\033[38;2;96;232;238m",
+			"\033[38;2;107;215;255m",
+			"\033[38;2;118;185;255m",
+			"\033[38;2;129;148;252m",
+			"\033[38;2;135;112;247m",
+			"\033[38;2;140;77;242m",
 		}
-		style.accent = "\033[38;2;155;195;251m"
+		style.accent = "\033[38;2;61;255;189m"
 	}
 	return style
 }
 
 func bannerBrand(style bannerStyle) string {
-	const brand = "uwuAOSP"
+	const brand = "AuroraAOSP"
 	if len(style.brand) == len(brand) {
 		var b strings.Builder
 		for i, char := range brand {
@@ -326,8 +330,12 @@ func renderBanner(makeVars map[string]string, state bannerState, color, trueColo
 	if codename := makeVars["PLATFORM_VERSION_CODENAME"]; codename != "" && codename != "REL" {
 		androidVersion += " (" + codename + ")"
 	}
+	auroraVersion := makeVars["AURORA_VERSION"]
+	if auroraVersion == "" {
+		auroraVersion = makeVars["UWU_VERSION"]
+	}
 	writeBannerSection(b, style, "Platform", []bannerField{
-		{"uwuAOSP", makeVars["UWU_VERSION"]},
+		{"AuroraAOSP", auroraVersion},
 		{"Android", androidVersion},
 		{"Build ID", makeVars["BUILD_ID"]},
 	})

@@ -229,6 +229,12 @@ func (pb PrimaryBuilderFactory) primaryBuilderInvocation(config Config) bootstra
 
 	commonArgs = append(commonArgs, "-l", filepath.Join(pb.config.FileListDir(), "Android.bp.list"))
 	invocationEnv := make(map[string]string)
+	// Blueprint invokes the builder with env -i. Forward only explicit GC controls.
+	for _, name := range []string{"GOGC", "GOMEMLIMIT"} {
+		if value, ok := config.Environment().Get(name); ok {
+			invocationEnv[name] = value
+		}
+	}
 	if pb.debugPort != "" {
 		//debug mode
 		commonArgs = append(commonArgs, "--delve_listen", pb.debugPort,
